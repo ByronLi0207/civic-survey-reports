@@ -14,6 +14,7 @@ from scipy.stats import t
 
 Margins = Mapping[str, Mapping[str, float]]
 Domain = str | tuple[str, ...]
+ApprovedLevels = Mapping[str, Sequence[str]]
 OVERALL_TABLE_ID = "[]"
 OVERALL_CELL_ID = "[[],[]]"
 MAX_REPORT_CELLS = 500
@@ -117,6 +118,20 @@ def _labels(values, name):
     if labels.str.strip().eq("").any():
         raise ValueError(f"{name} contains blank labels.")
     return labels
+
+
+def validate_approved_levels(data: pd.DataFrame, approved_levels: ApprovedLevels) -> None:
+    """Reject unapproved reporting labels without exposing respondent values."""
+    _check_columns(data, approved_levels)
+    for factor, levels in approved_levels.items():
+        if (
+            not isinstance(levels, (list, tuple)) or not levels
+            or any(not isinstance(level, str) or not level or level != level.strip() for level in levels)
+            or len(set(levels)) != len(levels)
+        ):
+            raise ValueError(f"approved_levels for {factor} must be a nonempty array of unique, trimmed labels.")
+        if not _labels(data[factor], factor).isin(levels).all():
+            raise ValueError(f"{factor} contains labels outside approved_levels. Review the reporting categories.")
 
 
 def _weights(values, name):
@@ -384,12 +399,14 @@ def estimate_crosstabs(
     margins: Margins | None = None,
     rules: ReliabilityRules | None = None,
     lonely_psu: str = "fail",
+    approved_levels: ApprovedLevels | None = None,
 ) -> list[Estimate]:
     """Estimate an overall binary proportion and requested survey domain cells.
 
     Pass the raking controls with the raked data to account for calibration in
     the variance. For a plain weighted design omit the controls. Include all
-    design records, including records with missing outcomes.
+    design records, including records with missing outcomes. Approved levels,
+    when supplied, set the order and retain empty categories in each table.
     """
     weight_column = "weight" if "weight" in data else "base_weight"
     groups = [(domain,) if isinstance(domain, str) else domain for domain in domains]
@@ -405,12 +422,16 @@ def estimate_crosstabs(
 
     factors = dict.fromkeys(factor for group in groups for factor in group)
     _check_columns(data, ["stratum", "psu", "outcome", weight_column, *factors])
+    if approved_levels is not None:
+        if not isinstance(approved_levels, Mapping) or set(approved_levels) != set(factors):
+            raise ValueError("approved_levels must cover each reporting dimension exactly.")
+        validate_approved_levels(data, approved_levels)
     if margins is not None and weight_column != "weight":
         raise ValueError("Calibration variance requires the raked 'weight' column.")
     controls = _margin_arrays(data, margins) if margins is not None else None
 
     values = {factor: _labels(data[factor], factor).to_numpy() for factor in factors}
-    levels = {
+    levels = approved_levels if approved_levels is not None else {
         factor: list(margins[factor]) if margins and factor in margins else sorted(set(labels))
         for factor, labels in values.items()
     }

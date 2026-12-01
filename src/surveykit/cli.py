@@ -21,14 +21,14 @@ import pandas as pd
 
 from .disclosure import ESTIMATE_FIELDS, apply_complementary_suppression, redact_confidential_rows
 from .reports import write_reports
-from .statistics import ReliabilityRules, estimate_crosstabs, rake, table_identity
+from .statistics import ReliabilityRules, estimate_crosstabs, rake, table_identity, validate_approved_levels
 
 
 DESIGN_FIELDS = {"stratum", "psu", "base_weight", "outcome", "weight"}
 DISPLAY_FIELDS = ("title", "population", "period", "survey_source")
 SETTING_FIELDS = set(DISPLAY_FIELDS) | {
     "domains", "lonely_psu", "reliability", "analysis_notes", "board_note", "chart_table", "disclosure",
-    "weighting", "margins_source", "weights_source", "release_profile",
+    "weighting", "margins_source", "weights_source", "release_profile", "approved_levels",
 }
 CALIBRATION_OPTIONS = {"tolerance": 1e-9, "max_iterations": 1000}
 
@@ -106,6 +106,15 @@ def _weighting(raw: dict) -> str:
     return mode
 
 
+def _unique_settings_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    settings = {}
+    for key, value in pairs:
+        if key in settings:
+            raise ValueError(f"Duplicate report settings key {key!r}. Use it once per JSON object.")
+        settings[key] = value
+    return settings
+
+
 def _display_value(raw: dict, name: str, default: str | None = None) -> str:
     value = raw.get(name, default)
     if not isinstance(value, str) or not value.strip() or len(value.strip()) > 160:
@@ -166,6 +175,14 @@ def parse_settings(raw: dict, margins: dict | None) -> tuple[dict, tuple, str, R
     if profile == "confidential" and disclosure != "complementary":
         raise ValueError("The confidential release profile requires complementary disclosure.")
     metadata["release_profile"] = profile
+    if profile == "confidential":
+        approved = raw.get("approved_levels", {})
+        factors = {factor for domain in domains for factor in domain}
+        if not isinstance(approved, dict) or set(approved) != factors:
+            raise ValueError("approved_levels must be an object covering each confidential reporting dimension exactly.")
+        metadata["approved_levels"] = approved
+    elif "approved_levels" in raw:
+        raise ValueError("approved_levels is available with the confidential release profile.")
     lonely = raw.get("lonely_psu", "fail")
     if lonely not in ("fail", "average"):
         raise ValueError("lonely_psu must be fail or average")
@@ -290,10 +307,18 @@ def build_bundle(
 ) -> dict:
     metadata, domains, lonely, rules = parse_settings(settings, margins)
     profile = metadata["release_profile"]
+    approved_levels = metadata.pop("approved_levels", None)
     if analyst_diagnostics is not None:
         _validate_diagnostics_destination(analyst_diagnostics, output, profile)
+    # Raking can report unmatched target levels. Run the non-disclosing approval
+    # check first when a reporting dimension is also a calibration control.
+    if approved_levels is not None and margins is not None:
+        validate_approved_levels(frame, approved_levels)
     weighted, calibration = _calibrate(frame, margins, metadata) if margins is not None else (frame, None)
-    raw_rows = estimate_crosstabs(weighted, domains=domains, margins=margins, rules=rules, lonely_psu=lonely)
+    raw_rows = estimate_crosstabs(
+        weighted, domains=domains, margins=margins, rules=rules, lonely_psu=lonely,
+        approved_levels=approved_levels,
+    )
     rows = raw_rows
     disclosure = metadata["disclosure"]
     if disclosure == "complementary":
@@ -358,6 +383,7 @@ def build_bundle(
             **manifest,
             "format_version": 1,
             "artifact_type": "private_analyst_diagnostics",
+            "analysis": {**manifest["analysis"], "approved_levels": approved_levels},
             "cells": [
                 {**dataclasses.asdict(raw), "release_status": screened.status, "release_reasons": screened.reasons}
                 for raw, screened in zip(raw_rows, rows)
@@ -438,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
             settings = demo_settings(inputs)
         else:
             config = args.config.read_bytes()
-            settings = json.loads(config)
+            settings = json.loads(config, object_pairs_hook=_unique_settings_object)
             weighting = _weighting(settings)
             if weighting == "raking" and args.margins is None:
                 raise ValueError("--margins is required with raking")

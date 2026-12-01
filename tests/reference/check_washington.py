@@ -16,35 +16,30 @@ from tempfile import TemporaryDirectory
 import pandas as pd
 
 from surveykit.cli import demo_settings, parse_settings
+from surveykit.release_evidence import (
+    CDC_CHECKED_FIELDS,
+    R_CHECKED_FIELDS,
+    R_DISCREPANCIES,
+    cdc_published,
+    read_cdc_reference,
+    record_implementation,
+    require_pinned_versions,
+    validate_results,
+)
 from surveykit.sources import load_demo
 from surveykit.statistics import estimate_crosstabs, rake
 
 
-CDC_REFERENCE_FILE = Path(__file__).with_name("washington-cdc-reference.json")
-R_DISCREPANCIES = (
-    "max_weight_relative_difference",
-    "max_estimate_absolute_difference",
-    "max_se_absolute_difference",
-)
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def check_cdc_benchmark(data: pd.DataFrame) -> dict:
     # Match CDC's crude, overall Washington result for question _RFHLTH.
-    reference = json.loads(CDC_REFERENCE_FILE.read_text(encoding="utf-8"))
-    responses = {row["response"]: row for row in reference["rows"]}
-    fair = responses["Fair or Poor Health"]
-    cases = int(fair["sample_size"])
-    noncases = int(responses["Good or Better Health"]["sample_size"])
+    reference = read_cdc_reference(REPO_ROOT)
     estimate, = estimate_crosstabs(
         data.assign(weight=data["official_weight"]), domains=(), lonely_psu="average",
     )
-    published = {
-        "cases": cases,
-        "noncases": noncases,
-        "valid_n": cases + noncases,
-        "prevalence_pct": float(fair["data_value"]),
-        "confidence_interval_pct": [float(fair[key]) for key in ("confidence_limit_low", "confidence_limit_high")],
-    }
+    published = cdc_published(reference)
     computed = {
         "cases": int(data["outcome"].eq(1).sum()),
         "noncases": int(data["outcome"].eq(0).sum()),
@@ -52,8 +47,7 @@ def check_cdc_benchmark(data: pd.DataFrame) -> dict:
         "prevalence_pct": round(100 * estimate.estimate, 2),
         "confidence_interval_pct": [round(100 * limit, 2) for limit in (estimate.lower, estimate.upper)],
     }
-    checked_fields = ["cases", "noncases", "valid_n", "prevalence_pct"]
-    for field in checked_fields:
+    for field in CDC_CHECKED_FIELDS:
         if computed[field] != published[field]:
             raise AssertionError(
                 f"CDC benchmark {field} expected {published[field]} and computed {computed[field]}"
@@ -64,7 +58,7 @@ def check_cdc_benchmark(data: pd.DataFrame) -> dict:
         "reference_observed_on_utc": reference["observed_on_utc"],
         "reference_rows": reference["rows"],
         "weight_variable": "_LLCPWT",
-        "checked_fields": checked_fields,
+        "checked_fields": list(CDC_CHECKED_FIELDS),
         "published": published,
         "computed": computed,
     }
@@ -128,7 +122,7 @@ def check_r_reference(
         "survey_version": result["survey_version"],
         "cell_count": int(result["cell_count"]),
         "tolerance": float(result["tolerance"]),
-        "checked_fields": ["weight", "n", "degrees_of_freedom", "estimate", "standard_error"],
+        "checked_fields": list(R_CHECKED_FIELDS),
         "discrepancies": {key: float(result[key]) for key in R_DISCREPANCIES},
     }
 
@@ -147,10 +141,7 @@ def evidence_binding(path: Path, provenance: dict) -> tuple[bytes, dict]:
     checksums = {entry["file"]: entry["sha256"] for entry in manifest["artifacts"]}
     if checksums.get("estimates.csv") != sha256(release).hexdigest():
         raise ValueError("The published estimates checksum does not match the release manifest")
-    commit = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[2], text=True,
-    ).strip()
-    binding = {"release_manifest_sha256": sha256(content).hexdigest(), "code_revision": commit}
+    binding = {"release_manifest_sha256": sha256(content).hexdigest(), **record_implementation(REPO_ROOT)}
     if os.environ.get("GITHUB_ACTIONS") == "true":
         binding["ci_run"] = {
             "id": int(os.environ["GITHUB_RUN_ID"]),
@@ -167,6 +158,12 @@ def main():
     args = parser.parse_args()
     if (args.evidence is None) != (args.manifest is None):
         parser.error("--manifest and --evidence must be supplied together")
+    if args.evidence is not None:
+        versions = subprocess.check_output([
+            "Rscript", "--vanilla", "-e",
+            'cat(as.character(getRversion()), as.character(packageVersion("survey")), sep="\n")',
+        ], text=True).splitlines()
+        require_pinned_versions(*versions)
     data, margins, provenance = load_demo(args.cache, offline=True)
     release_csv = None
     if args.manifest is not None:
@@ -181,7 +178,7 @@ def main():
         if sum(manifest["cell_counts"].values()) != r_reference["cell_count"]:
             raise ValueError("The release cell count does not match the R comparison")
         evidence = {
-            "format_version": 2,
+            "format_version": 3,
             **binding,
             "year": provenance["year"],
             "geography": provenance["geography"],
@@ -193,6 +190,9 @@ def main():
             "r_reference": r_reference,
             "cdc_benchmark": cdc_benchmark,
         }
+        if any(evidence[key] != value for key, value in record_implementation(REPO_ROOT).items()):
+            raise ValueError("The implementation changed during validation")
+        validate_results(evidence, manifest, repo_root=REPO_ROOT)
         args.evidence.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix=".washington-evidence-", dir=args.evidence.parent) as temporary:
             staged = Path(temporary) / args.evidence.name

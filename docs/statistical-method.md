@@ -77,7 +77,7 @@ The supplied-weight mode keeps the final weights as given and applies the same s
 
 ## Complementary suppression
 
-Precision flags identify unsupported estimates. The default policy keeps published totals and overlapping cells available, so some flagged rates remain recoverable by differencing.
+Custom runs require an explicit disclosure choice. Precision screening identifies unsupported estimates and keeps published totals and overlapping cells available, so some flagged rates remain recoverable by differencing.
 
 The optional complementary policy works with a weighted numerator for each report cell. A published rate and its weighted denominator expose their product. Each cell numerator is the sum of weighted outcomes for its valid respondents, so overlapping cells define linear equations in those weighted outcomes. The check builds exact overlap counts for the cell membership vectors. It accepts release cells greedily in report order and withholds a candidate when adding its equation would determine a primary suppressed numerator. All aggregate formats use the same resulting release decisions.
 
@@ -111,15 +111,14 @@ Rscript --vanilla tests/fixtures/regenerate-r-survey.R
 
 With the official Washington inputs already cached, the optional full-run
 reference checks the 2024 analysis against R survey without network access.
+To produce release evidence, use the pinned Ubuntu reference environment
+and pass the release manifest and evidence path. [Regeneration instructions](../CONTRIBUTING.md#regenerate-the-washington-release)
 
 ```sh
-uv run --offline --locked --python 3.13 python tests/reference/check_washington.py \
-  --cache .survey-cache --manifest deliverables/demo/manifest.json \
-  --evidence output/washington-validation.json
+uv run --offline --locked --python 3.13 python tests/reference/check_washington.py --cache .survey-cache
 ```
 
-The R 4.5.2 and survey 4.5 check matched all 60 Washington cells on valid
-sample size and design degrees of freedom. The largest relative weight
-difference was 1.39e-11. The largest absolute differences were 7.16e-13
-for prevalence and 1.78e-13 for standard errors, both on the 0-to-1 scale.
-The script requires all three discrepancies to be below 1e-9.
+The release check compares all 60 Washington cells on valid sample size
+and design degrees of freedom. It requires relative weight differences
+and absolute prevalence and standard-error differences below 1e-9.
+Prevalence and standard errors are on the 0-to-1 scale. [Recorded results](../deliverables/washington-validation.json)

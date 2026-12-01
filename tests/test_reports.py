@@ -275,3 +275,59 @@ def test_confidential_renderer_rejects_raw_diagnostics(tmp_path):
     with pytest.raises(ValueError, match="must be redacted before rendering"):
         write_reports(estimates(), {"release_profile": "confidential"}, tmp_path, include_html=True)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_reports_reject_oversized_category_labels_before_writing(tmp_path):
+    rows = estimates()
+    rows[1]["domain"] = ("Example respondent label " * 70)[:1540]
+    with pytest.raises(ValueError, match="Category labels must be at most 240 characters") as error:
+        write_reports(rows, {}, tmp_path)
+    assert "Example respondent label" not in str(error.value)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_board_preserves_full_maximum_length_cli_text(tmp_path):
+    metadata = {
+        "title": "W" * 150 + " Title end",
+        "population": "M" * 150 + " Scope end",
+        "period": "N" * 151 + " Wave end",
+        "board_note": "W" * 316 + " Note end",
+        "survey_source": "W" * 150 + " Source ID",
+        "margins_source": "W" * 150 + " Target ID",
+    }
+    assert [len(value) for value in metadata.values()] == [160, 160, 160, 325, 160, 160]
+    files = write_reports(estimates(), metadata, tmp_path)
+    board = PdfReader(files["board_summary_pdf"]).pages
+    assert len(board) == 1
+    extracted = "".join(board[0].extract_text().split())
+    for value in metadata.values():
+        assert "".join(value.split()) in extracted
+
+
+def test_board_reports_actual_note_overflow_before_writing(tmp_path):
+    with pytest.raises(ValueError, match="Board note does not fit.*shorter"):
+        write_reports(estimates(), {"board_note": "W" * 1200}, tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(("label", "height"), [("A detailed survey factor " * 5, 75), ("W" * 120, 120)])
+def test_xlsx_crosstab_heights_account_for_long_table_headings(tmp_path, label, height):
+    rows = estimates()
+    rows[1]["table"] = label
+    files = write_reports(rows, {}, tmp_path)
+    workbook = load_workbook(files["crosstabs_xlsx"])
+    sheet = workbook["Crosstabs"]
+    assert sheet["A6"].alignment.wrap_text
+    assert sheet.row_dimensions[6].height >= height
+    workbook.close()
+
+
+def test_reports_preserve_category_at_length_limit(tmp_path):
+    rows = estimates()
+    rows[1]["domain"] = "W" * 240
+    files = write_reports(rows, {}, tmp_path)
+    pdf = PdfReader(files["crosstabs_pdf"])
+    assert rows[1]["domain"] in "".join("".join(page.extract_text().split()) for page in pdf.pages)
+    workbook = load_workbook(files["crosstabs_xlsx"])
+    assert workbook["Crosstabs"]["B6"].value == rows[1]["domain"]
+    workbook.close()

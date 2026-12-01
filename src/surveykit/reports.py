@@ -27,6 +27,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 from reportlab.platypus import KeepTogether, LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
+from reportlab.platypus.doctemplate import LayoutError
 
 from .statistics import OVERALL_CELL_ID, OVERALL_TABLE_ID, cell_identity, table_identity
 
@@ -44,6 +45,7 @@ AMBER = "FCF0DB"
 PRODUCT = "Civic Survey Reports"
 BOARD_CHART_LIMIT = 8
 BOARD_CHART_LABEL_WIDTH = 132
+MAX_REPORT_LABEL_LENGTH = 240
 REPORT_FONTS = ("DejaVuLGCSans", "DejaVuLGCSans-Bold")
 WEIGHTING_LABEL = {"raking": "Raking", "supplied": "Supplied final weights"}
 RELEASE_LABEL = {"precision": "Precision screening", "complementary": "Complementary suppression"}
@@ -77,6 +79,7 @@ def write_reports(
     data = [asdict(row) if is_dataclass(row) else dict(row) for row in rows]
     if not data:
         raise ValueError("At least one estimate row is required to write reports.")
+    _validate_label_lengths(data, metadata)
     for row in data:
         if row["status"] not in STATUS:
             raise ValueError(f"Unknown estimate status {row['status']!r}.")
@@ -102,6 +105,7 @@ def write_reports(
     groups = _groups(data)
     chart_id = _chart_identity(groups, metadata)
     _validate_glyphs(data, metadata)
+    board_text = _board_text_blocks(metadata)
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
     paths = {
@@ -109,9 +113,12 @@ def write_reports(
         "crosstabs_xlsx": directory / "crosstabs.xlsx",
         "board_summary_pdf": directory / "board-summary.pdf",
     }
-    _write_crosstabs(groups, metadata, paths["crosstabs_pdf"])
+    try:
+        _write_crosstabs(groups, metadata, paths["crosstabs_pdf"])
+    except LayoutError:
+        raise ValueError("Crosstab text does not fit on a PDF page. Shorten table labels, category labels or notes.") from None
     _write_workbook(data, metadata, paths["crosstabs_xlsx"])
-    _write_board(groups, chart_id, metadata, paths["board_summary_pdf"])
+    _write_board(groups, chart_id, metadata, board_text, paths["board_summary_pdf"])
     if include_html:
         paths["board_summary_html"] = directory / "board-summary.html"
         paths["crosstabs_html"] = directory / "crosstabs.html"
@@ -126,6 +133,20 @@ def _title(metadata: Mapping) -> str:
 
 def _scope(metadata: Mapping) -> str:
     return " / ".join(str(metadata[key]) for key in ("population", "period") if metadata.get(key))
+
+
+def _validate_label_lengths(rows: list[dict], metadata: Mapping) -> None:
+    for key, name in (("table", "Table"), ("domain", "Category")):
+        if any(len(str(row[key])) > MAX_REPORT_LABEL_LENGTH for row in rows):
+            raise ValueError(
+                f"{name} labels must be at most {MAX_REPORT_LABEL_LENGTH} characters. "
+                "Use shorter reporting labels or fewer crossed fields."
+            )
+    if any(len(label) > MAX_REPORT_LABEL_LENGTH for row in _calibration(metadata) for label in row[:2]):
+        raise ValueError(
+            f"Calibration labels must be at most {MAX_REPORT_LABEL_LENGTH} characters. "
+            "Use shorter labels in the responses and calibration targets."
+        )
 
 
 def board_scope_lines(metadata: Mapping) -> tuple[str, ...]:
@@ -310,6 +331,13 @@ def _sheet_header(sheet, headings: Iterable[str], *, row_number: int = 4):
 
 
 def _sheet_rows(sheet, data: Iterable[tuple], formats: Mapping, wrap: set[int], *, start_row: int = 5):
+    # Excel column widths are based on digits in its default font. A margin
+    # allows for different font metrics and cell padding.
+    digit_width = pdfmetrics.stringWidth("0", _font_name(), 11)
+    text_widths = {
+        column: max(1, sheet.column_dimensions[get_column_letter(column)].width - 4) * digit_width
+        for column in wrap
+    }
     for row_number, values in enumerate(data, start_row):
         for column, value in enumerate(values, 1):
             cell = _store_cell(sheet, row_number, column, value)
@@ -318,7 +346,20 @@ def _sheet_rows(sheet, data: Iterable[tuple], formats: Mapping, wrap: set[int], 
             cell.alignment = Alignment(vertical="center", wrap_text=column in wrap)
             if column in formats:
                 cell.number_format = formats[column]
-        sheet.row_dimensions[row_number].height = 19
+        lines = max(
+            (_sheet_text_lines(str(values[column - 1]), width) for column, width in text_widths.items()),
+            default=1,
+        )
+        sheet.row_dimensions[row_number].height = min(400, max(19, 15 * lines + 4))
+
+
+def _sheet_text_lines(text: str, width: float) -> int:
+    lines = 0
+    for line in text.splitlines():
+        paragraph = _paragraph(line, 11)
+        height = paragraph.wrap(width, 400)[1]
+        lines += max(1, round(height / paragraph.style.leading))
+    return lines
 
 
 def _write_workbook(rows: list[dict], metadata: Mapping, path: Path):
@@ -363,8 +404,6 @@ def _write_workbook(rows: list[dict], metadata: Mapping, path: Path):
                 cell = tab.cell(row_number, column)
                 cell.fill = _fill(AMBER)
                 cell.font = Font(name="Calibri", size=11, color=OCHRE, bold=column == 13)
-        text_width = max(len(str(row["domain"])) / 35, len(_reason(row)) / 53)
-        tab.row_dimensions[row_number].height = min(400, max(19, 15 * ceil(text_width) + 4))
     table = ExcelTable(displayName="CrosstabEstimates", ref=f"A4:P{tab.max_row}")
     table.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2", showRowStripes=False)
     tab.add_table(table)
@@ -513,6 +552,9 @@ def _display_calibration_row(row: tuple) -> tuple:
 
 def _write_crosstabs(groups: dict[str, list[dict]], metadata: Mapping, path: Path):
     width, height = landscape(letter)
+    heading = _fit_paragraphs(
+        (_title(metadata),), width - 84, 40, 16, 10, "FFFFFF", "Crosstab title", bold=True,
+    )
     pdf = SimpleDocTemplate(
         str(path), pagesize=(width, height), title=f"Survey crosstabs - {_title(metadata)}", author=PRODUCT,
         leftMargin=36, rightMargin=36, topMargin=89, bottomMargin=44, invariant=1,
@@ -523,7 +565,7 @@ def _write_crosstabs(groups: dict[str, list[dict]], metadata: Mapping, path: Pat
         page.setFillColor(_color(NAVY))
         page.rect(0, height - 73, width, 73, fill=1, stroke=0)
         _text(page, 42, height - 25, "SURVEY CROSSTABS", 9, "C0DDDC", bold=True)
-        _draw_para(page, _title(metadata), 42, height - 31, width - 84, 16, "FFFFFF", bold=True, max_height=40)
+        _draw_paragraphs(page, heading, 42, height - 31)
         page.setStrokeColor(_color(LINE))
         page.line(42, 35, width - 42, 35)
         _text(page, 42, 21, shorten(_scope(metadata), 105), 8, SLATE)
@@ -565,18 +607,22 @@ def _text(page, x: float, y: float, text: str, size: int, color: str, *, bold: b
         page.drawString(x, y, text)
 
 
-def _draw_para(
-    page, text: str, x: float, top: float, width: float, size: int, color: str = INK,
-    *, bold: bool = False, max_height: float,
-):
-    available = text
-    while True:
-        content = _paragraph(available, size, color, bold)
-        _, height = content.wrap(width, max_height)
-        if height <= max_height:
-            break
-        available = available.removesuffix("...")[:-8].rstrip() + "..."
-    content.drawOn(page, x, top - height)
+def _fit_paragraphs(
+    texts: tuple[str, ...], width: float, height: float, size: int, minimum_size: int,
+    color: str, field: str, *, bold: bool = False,
+) -> tuple[tuple[Paragraph, float], ...]:
+    for half_points in range(size * 2, minimum_size * 2 - 1, -1):
+        paragraphs = (_paragraph(text, half_points / 2, color, bold) for text in texts)
+        measured = tuple((paragraph, paragraph.wrap(width, height)[1]) for paragraph in paragraphs)
+        if sum(block_height for _, block_height in measured) <= height:
+            return measured
+    raise ValueError(f"{field} does not fit in the PDF. Use shorter wording.")
+
+
+def _draw_paragraphs(page, fitted: tuple[tuple[Paragraph, float], ...], x: float, top: float) -> None:
+    for paragraph, height in fitted:
+        top -= height
+        paragraph.drawOn(page, x, top)
 
 
 def _fit(text: str, width: float, size: int, *, bold=False) -> str:
@@ -744,21 +790,6 @@ def _plot_domains(page, table: str, rows: list[dict], confidence: str):
         _text(page, 66, 187, footnote, 8, SLATE)
 
 
-def _draw_board_scope(page, metadata: Mapping) -> None:
-    # Two distinct fields fit even when the longest supported labels wrap.
-    top, width, available_height = 655, 516, 62
-    size = 11
-    while True:
-        paragraphs = [_paragraph(line, size, "B6D9D4") for line in board_scope_lines(metadata)]
-        heights = [paragraph.wrap(width, available_height)[1] for paragraph in paragraphs]
-        if sum(heights) <= available_height or size <= 7:
-            break
-        size -= 0.5
-    for paragraph, height in zip(paragraphs, heights):
-        top -= height
-        paragraph.drawOn(page, 48, top)
-
-
 def _subgroup_release_summary(groups: dict[str, list[dict]]) -> str:
     domains = [row for key, group in groups.items() if key != OVERALL_TABLE_ID for row in group]
     withheld = sum(row["status"] != "publishable" for row in domains)
@@ -771,7 +802,17 @@ def _board_note(metadata: Mapping) -> str:
     ))
 
 
-def _write_board(groups: dict[str, list[dict]], chart_id: str | None, metadata: Mapping, path: Path):
+def _board_text_blocks(metadata: Mapping) -> tuple:
+    sources = " / ".join(value for _, value in _sources(metadata))
+    return (
+        _fit_paragraphs((_title(metadata),), 516, 75, 30, 12, "FFFFFF", "Board title", bold=True),
+        _fit_paragraphs(board_scope_lines(metadata), 516, 62, 11, 7, "B6D9D4", "Board population and period"),
+        _fit_paragraphs((_board_note(metadata),), 516, 50, 10, 7, SLATE, "Board note"),
+        _fit_paragraphs((sources,) if sources else (), 516, 37, 8, 6, SLATE, "Board sources"),
+    )
+
+
+def _write_board(groups: dict[str, list[dict]], chart_id: str | None, metadata: Mapping, text: tuple, path: Path):
     width, height = letter
     page = canvas.Canvas(str(path), pagesize=letter, invariant=1, pageCompression=1)
     page.setTitle(f"Board brief - {_title(metadata)}")
@@ -781,8 +822,9 @@ def _write_board(groups: dict[str, list[dict]], chart_id: str | None, metadata: 
     page.setFillColor(_color(TEAL))
     page.rect(0, 787, width, 5, fill=1, stroke=0)
     _text(page, 48, 754, "BOARD BRIEF", 10, "B6D9D4", bold=True)
-    _draw_para(page, _title(metadata), 48, 733, 516, 30, "FFFFFF", bold=True, max_height=75)
-    _draw_board_scope(page, metadata)
+    title, scope, note, sources = text
+    _draw_paragraphs(page, title, 48, 733)
+    _draw_paragraphs(page, scope, 48, 655)
 
     overall = next(iter(groups.get(OVERALL_TABLE_ID, [])), None)
     if overall:
@@ -798,12 +840,10 @@ def _write_board(groups: dict[str, list[dict]], chart_id: str | None, metadata: 
     _text(page, 132, 127, _release_policy(metadata), 9, INK)
     _text(page, 313, 127, "Weighting method", 9, SLATE, bold=True)
     _text(page, 414, 127, _weighting_method(metadata), 9, INK)
-    _draw_para(page, _board_note(metadata), 48, 113, 516, 10, SLATE, max_height=50)
+    _draw_paragraphs(page, note, 48, 113)
     page.setStrokeColor(_color(LINE))
     page.line(48, 57, 564, 57)
-    sources = " / ".join(value for _, value in _sources(metadata))
-    if sources:
-        _draw_para(page, sources, 48, 45, 516, 8, SLATE, max_height=37)
+    _draw_paragraphs(page, sources, 48, 45)
     page.showPage()
     page.save()
 

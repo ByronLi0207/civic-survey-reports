@@ -5,7 +5,7 @@ This package demonstrates the reporting workflow for a nonprofit analyst and boa
 | Acceptance item | Evidence |
 | --- | --- |
 | Raw public microdata and population controls can be acquired without credentials | `civic-survey demo` retrieves and verifies the pinned public releases. See [source provenance](../docs/data-sources.md) and the [run manifest](demo/manifest.json). |
-| Weights match supplied totals | The Calibration sheet in the [workbook](demo/crosstabs.xlsx) shows all six controls, starting totals, calibrated totals and relative error. |
+| Weights match supplied totals | The Calibration sheet in the [workbook](demo/crosstabs.xlsx) shows six target levels across two controls, with starting totals, calibrated totals and relative error. |
 | Standard errors account for the clustered stratified design | The [statistical verification](../docs/statistical-method.md) records independent R survey references, including estimates within subgroups. |
 | Small groups show a release status and explanatory reason | The [PDF crosstabs](demo/crosstabs.pdf), [Excel workbook](demo/crosstabs.xlsx) and [aggregate CSV](demo/estimates.csv) withhold flagged numeric fields. The [runbook](runbook.md#precision-and-disclosure) explains when overlapping cells require complementary suppression. |
 | The board receives a single-page summary | The [board brief](demo/board-summary.pdf) puts the statewide estimate, denominator, uncertainty and age-group breakdown on one page. The [HTML brief](demo/board-summary.html) also lists the age estimates and intervals in a table. |

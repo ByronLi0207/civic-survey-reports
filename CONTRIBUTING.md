@@ -13,7 +13,7 @@ For changes to the estimator, see [Statistical method and validation](docs/stati
 
 ## Regenerate the Washington release
 
-Install uv. To refresh the validation evidence, also install R and the [R survey package](https://cran.r-project.org/package=survey). Run from the repository root. Use an unused output path if `output/washington` already exists.
+Install uv. Refresh release evidence on Ubuntu 24.04 with R 4.3.3 and survey 4.2.1. The Ubuntu package versions are `r-base-core=4.3.3-2build2` and `r-cran-survey=4.2-1-1`. Run from the repository root. Use an unused output path if `output/washington` already exists. [Ubuntu R package](https://packages.ubuntu.com/noble/r-base-core)
 
 ```bash
 uv run --locked --python 3.13 civic-survey demo --output output/washington
@@ -30,6 +30,6 @@ uv run --offline --locked --python 3.13 python scripts/verify_bundle.py delivera
   --evidence deliverables/washington-validation.json
 ```
 
-Run the comparison from the implementation commit used to generate the bundle. Commit the regenerated files and evidence together afterward. The download command reuses complete, hash-verified cached files.
+Run the comparison from the committed implementation used to generate the bundle. The evidence records the implementation tree and release manifest hashes. Commit the regenerated files and evidence together afterward. The download command reuses complete, hash-verified cached files.
 
 Use `CIVIC_SURVEY_PRIVATE_TERMS` with newline-separated release-specific identifiers when running `scripts/check_public.py` to check private names without committing them. The scanner reads public text, PDF text and metadata, workbook XML, PNG and font metadata, staged blobs and optional Git history. Credential signatures, literal credential assignments and authenticated URLs are counted without printing their values. Open each added preview and inspect its pixels for private text, file paths and credentials. OCR can supplement the visual check for images containing text.

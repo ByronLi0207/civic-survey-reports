@@ -12,6 +12,8 @@ Each run produces a report for one binary question and one survey wave. Keep the
 
 Use UTF-8 CSVs with a header. Give missing categorical labels an explicit level when you intend to include them. Match all calibration levels to controls and preserve missing outcome records. Each cluster ID is nested within its stratum, so repeated PSU labels in different strata are allowed.
 
+Use unique keys in the report JSON, including nested objects. Displayed crosstab table, category and calibration labels can contain up to 240 characters. The limit covers joined labels in crossed tables. The board accepts titles, populations and reporting periods up to 160 characters and notes up to 325. Shorten a field if its measured wrapping exceeds the available space.
+
 The embedded PDF fonts cover Latin, Greek and Cyrillic characters in their glyph sets, including Polish accents. An unsupported graphic character produces a message identifying its Unicode code point. Use a display label with supported glyphs for PDF output. [Font provenance and license](../src/surveykit/fonts/)
 
 In `domains`, a name creates a one-way table and an array of names creates a crossed table. For example, `["age_group", "sex", ["age_group", "sex"]]` requests both single-factor panels and their cross. Without the setting, the report creates a single-factor panel for each control. The population and source labels appear in the reports. Use concise display labels and keep source notes helpful to the board.
@@ -90,7 +92,9 @@ uv run --locked --python 3.13 civic-survey run \
 
 ### Prepare a confidential export
 
-Set `"release_profile": "confidential"` and `"disclosure": "complementary"`. The public bundle omits cell counts used for estimation, weighted bases, effective sample sizes, design degrees of freedom, input fingerprints, calibration diagnostics and detailed suppression reasons. Public estimates that pass screening retain their uncertainty measures. Add `--analyst-diagnostics` with a new path outside the public bundle to preserve detailed aggregate diagnostics for the analyst. Use a directory with access limited to authorized analysts. The diagnostics file may contain suppressed estimates and should stay out of circulation and version control.
+Set `"release_profile": "confidential"` and `"disclosure": "complementary"`. For each field used in `domains`, include an ordered list of approved category labels in `approved_levels`. The example approves the two service areas. The report follows the approved order and includes absent approved categories as withheld rows. An input value outside the approved list stops export, including when its outcome is missing.
+
+The public bundle omits cell counts used for estimation, weighted bases, effective sample sizes, design degrees of freedom, input fingerprints, calibration diagnostics and detailed suppression reasons. Public estimates that pass screening retain their uncertainty measures. Add `--analyst-diagnostics` with a new path outside the public bundle to preserve detailed aggregate diagnostics for the analyst. Use a directory with access limited to authorized analysts. The diagnostics file may contain suppressed estimates and should stay out of circulation and version control. The verifier rejects files and subdirectories outside the confidential manifest's file list.
 
 ```bash
 mkdir -p output/private
