@@ -6,8 +6,10 @@ import hashlib
 import json
 import re
 from collections import Counter
+from html.parser import HTMLParser
 from math import isclose, isfinite
 from pathlib import Path
+from xml.etree.ElementTree import Element, TreeBuilder
 
 from openpyxl import load_workbook
 from pypdf import PdfReader
@@ -314,27 +316,243 @@ def verify_pdf_content(
     crosstabs_text = compact("".join(page.extract_text() for page in crosstabs.pages))
     cursor = 0
     for row, (_, domain) in zip(rows, display_labels):
-        released = row["status"] == "publishable"
-        statistics = (
-            f"{float(row['estimate']):.1%}",
-            f"{100 * float(row['margin_of_error']):.1f} pp",
-            f"{100 * float(row['standard_error']):.1f} pp",
-            f"{float(row['lower']):.1%}",
-            f"{float(row['upper']):.1%}",
-        ) if released else ("-",) * 5
-        status = STATUS_LABEL[row["status"]]
-        reason = reason_text(row)
-        support = ("-",) * 3 if _confidential(manifest) else (
-            f"{int(row['n']):,}", f"{int(row['n_missing']):,}", f"{float(row['effective_n']):,.1f}",
-        )
-        row_text = compact(" ".join((
-            domain, *support,
-            *statistics, f"{status}. {reason}" if reason else status,
-        )))
+        row_text = compact(" ".join(_crosstab_cells(row, domain, _confidential(manifest))))
         position = crosstabs_text.find(row_text, cursor)
         if position == -1:
             raise ValueError(f"Crosstab PDF and CSV differ for the {row['table']} / {domain} cell")
         cursor = position + len(row_text)
+
+
+def _crosstab_cells(row: dict, domain: str, confidential: bool) -> tuple[str, ...]:
+    released = row["status"] == "publishable"
+    statistics = (
+        f"{float(row['estimate']):.1%}",
+        f"{100 * float(row['margin_of_error']):.1f} pp",
+        f"{100 * float(row['standard_error']):.1f} pp",
+        f"{float(row['lower']):.1%}",
+        f"{float(row['upper']):.1%}",
+    ) if released else ("-",) * 5
+    status = STATUS_LABEL[row["status"]]
+    reason = reason_text(row)
+    support = ("-",) * 3 if confidential else (
+        f"{int(row['n']):,}", f"{int(row['n_missing']):,}", f"{float(row['effective_n']):,.1f}",
+    )
+    return domain, *support, *statistics, f"{status}. {reason}" if reason else status
+
+
+HTML_TAGS = set("html head meta title style body main header h1 h2 p section dl div dt dd a table caption thead tbody tr th td".split())
+HTML_ATTRIBUTES = {
+    "html": {"lang"}, "meta": {"name", "content", "charset"}, "a": {"href"}, "table": {"data-table-id"},
+    "th": {"scope"}, "div": {"class", "role", "aria-label", "tabindex"},
+}
+
+
+class _ReportHTML(HTMLParser):
+    """Read the static report markup without executing the document."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tree = TreeBuilder()
+        self.stack: list[str] = []
+
+    def handle_starttag(self, tag: str, attributes: list[tuple[str, str | None]]) -> None:
+        attrs = dict(attributes)
+        if tag not in HTML_TAGS or len(attrs) != len(attributes) or set(attrs) - HTML_ATTRIBUTES.get(tag, set()):
+            raise ValueError("Unexpected report markup")
+        self.tree.start(tag, attrs)
+        if tag == "meta":
+            self.tree.end(tag)
+        else:
+            self.stack.append(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self.stack or self.stack.pop() != tag:
+            raise ValueError("Mismatched report markup")
+        self.tree.end(tag)
+
+    def handle_data(self, content: str) -> None:
+        if self.stack:
+            self.tree.data(content)
+        elif content.strip():
+            raise ValueError("Unexpected content outside the report")
+
+    def handle_comment(self, _comment: str) -> None:
+        raise ValueError("Unexpected HTML comment")
+
+    def parse(self, path: Path) -> Element:
+        self.feed(path.read_text(encoding="utf-8"))
+        self.close()
+        if self.stack:
+            raise ValueError("Unclosed report markup")
+        return self.tree.close()
+
+
+def _normalize(value: str | None) -> str:
+    return " ".join((value or "").split())
+
+
+def _html_text(node: Element):
+    if node.tag == "table":
+        return
+    if text := _normalize(node.text):
+        yield node.tag, text
+    for child in node:
+        yield from _html_text(child)
+        if text := _normalize(child.tail):
+            yield "tail", text
+
+
+def _read_html_table(table: Element) -> tuple:
+    if [child.tag for child in table] != ["caption", "thead", "tbody"]:
+        raise ValueError("HTML table requires a caption, column headings and rows")
+    caption, head, body = table
+    if len(caption) or len(head) != 1 or head[0].tag != "tr":
+        raise ValueError("HTML table has an invalid caption or heading row")
+    if any(cell.tag != "th" or cell.get("scope") != "col" or len(cell) for cell in head[0]):
+        raise ValueError("HTML table has an invalid column heading")
+    rows = []
+    for row in body:
+        if (
+            row.tag != "tr" or len(row) != len(head[0]) or not len(row)
+            or row[0].tag != "th" or row[0].get("scope") != "row"
+            or any(len(cell) for cell in row)
+            or any(cell.tag != "td" for cell in list(row)[1:])
+        ):
+            raise ValueError("HTML table has an invalid data row or row heading")
+        rows.append(tuple(_normalize(cell.text) for cell in row))
+    for node in table.iter():
+        if _normalize(node.tail) or (node.tag in {"table", "tr", "thead", "tbody"} and _normalize(node.text)):
+            raise ValueError("HTML table contains unexpected text outside a cell")
+    return table.get("data-table-id"), _normalize(caption.text), tuple(_normalize(cell.text) for cell in head[0]), rows
+
+
+def _verify_html(
+    path: Path, title: str, link: str, expected_text: list[tuple[str, str]], expected_tables: list[tuple],
+) -> None:
+    from surveykit.reports import HTML_STYLES
+
+    try:
+        document = _ReportHTML().parse(path)
+        if document.tag != "html" or document.get("lang") != "en" or [item.tag for item in document] != ["head", "body"]:
+            raise ValueError("expected an English HTML document")
+        head, body = document
+        if (
+            [item.tag for item in head] != ["meta", "meta", "title", "style"]
+            or head[0].attrib != {"charset": "utf-8"}
+            or head[1].attrib != {"name": "viewport", "content": "width=device-width, initial-scale=1"}
+            or head[2].text != title or head[3].text != HTML_STYLES
+            or [item.tag for item in body] != ["main"]
+        ):
+            raise ValueError("unexpected report document structure")
+        if [node.get("href") for node in body.iter("a")] != [link]:
+            raise ValueError("unexpected companion-report link")
+        tables = list(body.iter("table"))
+        table_regions = set()
+        for div in body.iter("div"):
+            if div.attrib:
+                if len(div) != 1 or div[0].tag != "table" or not len(div[0]) or div.attrib != {
+                    "class": "table-scroll", "role": "region", "aria-label": div[0][0].text, "tabindex": "0",
+                }:
+                    raise ValueError("unexpected table region or accessible name")
+                table_regions.add(div[0])
+        if set(tables) != table_regions or [_read_html_table(table) for table in tables] != expected_tables:
+            raise ValueError("table captions, headers or released values differ from the CSV and manifest")
+        if list(_html_text(body)) != [(tag, _normalize(value)) for tag, value in expected_text]:
+            raise ValueError("scope, headline or release notes differ from the CSV and manifest")
+    except (AssertionError, ValueError) as exc:
+        raise ValueError(f"HTML {path.name}: {exc}") from exc
+
+
+def _expected_table(table_id: str | None, caption: str, headers: tuple, rows) -> tuple:
+    return table_id, _normalize(caption), headers, [tuple(map(_normalize, row)) for row in rows]
+
+
+def _facts_text(facts) -> list[tuple[str, str]]:
+    return [(tag, text) for label, value in facts for tag, text in (("dt", label), ("dd", value))]
+
+
+def verify_html_content(
+    bundle: Path, rows: list[dict], display_labels: list[tuple[str, str]], manifest: dict,
+) -> None:
+    from surveykit.reports import BOARD_CHART_LIMIT, _board_note, _crosstab_intro, _method_notes, _sources
+
+    report = manifest["report"]
+    analysis = manifest["analysis"]
+    title = report["title"]
+    scope = [("p", f"Population: {report['population']}"), ("p", f"Reporting period: {report['period']}")]
+    confidential = _confidential(manifest)
+    overall, *subgroups = rows
+    available = overall["status"] == "publishable"
+    withheld = sum(row["status"] != "publishable" for row in subgroups)
+    estimate = f"{float(overall['estimate']):.1%}" if available else "Withheld"
+    interval = f"{float(overall['lower']):.1%} to {float(overall['upper']):.1%}" if available else "-"
+    board = [("h1", title), ("p", "Board brief"), *scope, ("h2", "Overall")]
+    board.extend(_facts_text((
+        ("Overall estimate", estimate),
+        (f"{report['confidence_level']:.0%} confidence interval", interval),
+        ("Valid responses", "-" if confidential else f"{int(overall['n']):,}"),
+    )))
+    if not available and (reason := reason_text(overall)):
+        board.append(("p", reason))
+    groups: dict[str, list[tuple[dict, str, str]]] = {}
+    for row, (table, domain) in zip(rows, display_labels):
+        groups.setdefault(row["table_id"], []).append((row, table, domain))
+
+    board_tables = []
+    if analysis["chart_table"] is not None:
+        board.append(("h2", "Subgroup estimates"))
+        table_id = table_identity(analysis["chart_table"])
+        series = groups[table_id]
+        chart_rows = [
+            (domain, *(f"{float(row[field]):.1%}" if row[field] else "-" for field in ("estimate", "lower", "upper")),
+             STATUS_LABEL[row["status"]])
+            for row, _, domain in series[:BOARD_CHART_LIMIT]
+        ]
+        board_tables.append(_expected_table(
+            table_id, series[0][1], ("Domain", "Estimate", "CI lower", "CI upper", "Status"), chart_rows,
+        ))
+        if len(series) > BOARD_CHART_LIMIT:
+            board.append(("p", f"First {BOARD_CHART_LIMIT} of {len(series)} rows shown."))
+    board.extend([
+        ("h2", "Release notes"), ("p", f"{withheld:,} of {len(subgroups):,} subgroup estimates withheld"),
+        *_facts_text((
+            ("Release policy", DISCLOSURE_LABEL[analysis["disclosure"]]),
+            ("Weighting method", WEIGHTING_LABEL[analysis["weighting"]]),
+            *_sources(report),
+        )),
+        ("p", _board_note(report)), ("a", "Detailed crosstabs and methods"),
+    ])
+    _verify_html(bundle / "board-summary.html", f"Board brief - {title}", "crosstabs.html", board, board_tables)
+
+    crosstabs = [
+        ("h1", title), ("p", "Survey crosstabs"), *scope, ("a", "Board brief"), ("h2", "Crosstabs"),
+        ("p", _crosstab_intro(report)), ("h2", "Methods and sources"), *_facts_text(_method_notes(report)),
+    ]
+    headers = ("Domain", "Valid n", "Missing n", "Kish n", "Estimate", "Margin of error", "SE",
+               "CI lower", "CI upper", "Status and reason")
+    tables = [
+        _expected_table(table_id, series[0][1], headers, (
+            _crosstab_cells(row, domain, confidential) for row, _, domain in series
+        ))
+        for table_id, series in groups.items()
+    ]
+    if report.get("calibration"):
+        tables.append(_expected_table(None, "Calibration to population totals", CALIBRATION_HEADERS, (
+            (margin["factor"].replace("_", " ").capitalize(), margin["level"],
+             *(f"{margin[field]:,.1f}" for field in ("before", "target", "after")), f"{margin['relative_error']:.1e}")
+            for margin in report["calibration"]
+        )))
+    _verify_html(bundle / "crosstabs.html", f"Survey crosstabs - {title}", "board-summary.html", crosstabs, tables)
+
+
+def verify_bundle_directory(bundle: Path, filenames: set[str], *, confidential: bool) -> None:
+    required = filenames | {"manifest.json"}
+    permitted = required if confidential else required | {"board-preview.png"}
+    entries = {entry.name: entry for entry in bundle.iterdir()}
+    if not required <= entries.keys() or entries.keys() - permitted:
+        raise ValueError("Bundle directory contains missing or unlisted files")
+    if any(entry.is_symlink() or not entry.is_file() for entry in entries.values()):
+        raise ValueError("Bundle directory members must be regular files, without symlinks")
 
 
 def verify_preview(board: Path, preview: Path) -> None:
@@ -369,6 +587,8 @@ def verify_handoff(path: Path, rows: list[dict]) -> None:
 
 
 def verify_evidence(path: Path, manifest: dict, manifest_bytes: bytes) -> None:
+    from surveykit.release_evidence import validate_results
+
     evidence = json.loads(path.read_text(encoding="utf-8"))
     if evidence.get("release_manifest_sha256") != hashlib.sha256(manifest_bytes).hexdigest():
         raise ValueError("Validation evidence does not bind to this release manifest")
@@ -380,12 +600,16 @@ def verify_evidence(path: Path, manifest: dict, manifest_bytes: bytes) -> None:
         raise ValueError("Validation evidence and release manifest have different source hashes or provenance")
     if evidence.get("software", {}).get("civic_survey_reports") != manifest.get("software", {}).get("version"):
         raise ValueError("Validation evidence and release manifest have different software versions")
+    validate_results(evidence, manifest, repo_root=Path(__file__).resolve().parents[1])
 
 
 def verify(
     bundle: Path, *, preview: Path | None = None, handoff: Path | None = None, evidence: Path | None = None,
 ) -> None:
-    manifest_bytes = (bundle / "manifest.json").read_bytes()
+    manifest_path = bundle / "manifest.json"
+    if bundle.is_symlink() or manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError("Bundle directory and manifest must be present, without symlinks")
+    manifest_bytes = manifest_path.read_bytes()
     manifest = json.loads(manifest_bytes)
     if manifest["format_version"] not in (1, 2, 3, 4):
         raise ValueError("Unsupported manifest format version")
@@ -395,6 +619,7 @@ def verify(
     expected = EXPECTED_ARTIFACTS | HTML_ARTIFACTS if manifest["format_version"] >= 4 else EXPECTED_ARTIFACTS
     if len(artifacts) != len(filenames) or filenames != expected:
         raise ValueError("Incomplete artifact list")
+    verify_bundle_directory(bundle, filenames, confidential=_confidential(manifest))
     for item in artifacts:
         content = (bundle / item["file"]).read_bytes()
         if len(content) != item["bytes"] or hashlib.sha256(content).hexdigest() != item["sha256"]:
@@ -402,6 +627,8 @@ def verify(
     rows = verify_csv(bundle, manifest)
     display_labels = verify_workbook(bundle, rows, manifest)
     verify_pdf_content(bundle, rows, display_labels, manifest)
+    if manifest["format_version"] >= 4:
+        verify_html_content(bundle, rows, display_labels, manifest)
     if preview is not None:
         verify_preview(bundle / "board-summary.pdf", preview)
     if handoff is not None:

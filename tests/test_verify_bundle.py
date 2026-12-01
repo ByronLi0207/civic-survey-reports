@@ -1,6 +1,8 @@
 import csv
 import hashlib
 import json
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -22,6 +24,14 @@ def _run_bundle(tmp_path, name, *, input_csv=None, **settings):
     config = json.loads((EXAMPLES / "report.json").read_text(encoding="utf-8"))
     config.setdefault("disclosure", "precision")
     config.update(settings)
+    if config.get("release_profile") == "confidential" and "approved_levels" not in config:
+        fixture_levels = {
+            "age_group": ["18-39", "40+"],
+            "sex": ["Female", "Male"],
+            "service_area": ["Main service area", "Small service area"],
+        }
+        factors = {factor for group in config["domains"] for factor in ([group] if isinstance(group, str) else group)}
+        config["approved_levels"] = {factor: fixture_levels[factor] for factor in sorted(factors)}
     margins_option = ["--margins", str(EXAMPLES / "margins.csv")]
     if config.get("weighting") == "supplied":
         config.pop("margins_source")
@@ -165,28 +175,31 @@ def test_verifier_accepts_distinct_board_labels_with_a_long_shared_prefix(tmp_pa
     assert result.returncode == 0, result.stderr
 
 
-def test_verifier_requires_evidence_bound_to_exact_manifest_bytes(bundle, tmp_path):
+def test_verifier_requires_evidence_bound_to_exact_manifest_bytes(tmp_path):
+    deliverables = ROOT / "deliverables"
+    bundle = shutil.copytree(deliverables / "demo", tmp_path / "demo")
+    evidence_path = deliverables / "washington-validation.json"
     manifest_path = bundle / "manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["inputs"]["sources"] = [{
-        "label": "Synthetic benchmark", "sha256": "a" * 64,
-    }]
-    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    evidence = {
-        "release_manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
-        "code_revision": "1" * 40,
-        "sources": manifest["inputs"]["sources"],
-        "software": {"civic_survey_reports": manifest["software"]["version"]},
-    }
-    evidence_path = tmp_path / "validation.json"
-    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
     result = _verify(bundle, "--evidence", evidence_path)
     assert result.returncode == 0, result.stderr
 
-    manifest_path.write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+    manifest_path.write_bytes(manifest_path.read_bytes() + b"\n")
     result = _verify(bundle, "--evidence", evidence_path)
     assert result.returncode != 0, result.stdout
     assert "does not bind to this release manifest" in result.stderr
+
+
+@pytest.mark.parametrize("missing", ["r_reference", "cdc_benchmark"])
+def test_verifier_requires_both_benchmark_results(tmp_path, missing):
+    deliverables = ROOT / "deliverables"
+    evidence = json.loads((deliverables / "washington-validation.json").read_text(encoding="utf-8"))
+    del evidence[missing]
+    evidence_path = tmp_path / "incomplete-evidence.json"
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+    result = _verify(deliverables / "demo", "--evidence", evidence_path)
+    assert result.returncode != 0, result.stdout
+    expected = "R survey reference results" if missing == "r_reference" else "CDC benchmark results"
+    assert f"{expected} are missing" in result.stderr
 
 
 def test_verifier_rejects_rehashed_confidential_workbook_with_support_count(tmp_path):
@@ -206,3 +219,68 @@ def test_verifier_rejects_rehashed_confidential_workbook_with_support_count(tmp_
     result = _verify(bundle)
     assert result.returncode != 0, result.stdout
     assert "Confidential workbook exposes support fields" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("filename", "old", "new"),
+    [
+        ("board-summary.html", r"<dd>([0-9.]+)%</dd>", "<dd>99.9%</dd>"),
+        ("board-summary.html", r"<td>([0-9.]+)%</td>", "<td>99.9%</td>"),
+        ("crosstabs.html", r"<td>([0-9.]+)%</td>", "<td>99.9%</td>"),
+        ("crosstabs.html", "Suppressed.", "Published."),
+    ],
+)
+def test_verifier_rejects_rehashed_html_drift(bundle, filename, old, new):
+    path = bundle / filename
+    original = path.read_text(encoding="utf-8")
+    modified, substitutions = re.subn(old, new, original, count=1)
+    assert substitutions == 1 and modified != original
+    path.write_text(modified, encoding="utf-8")
+    _update_artifact_hash(bundle, filename)
+
+    result = _verify(bundle)
+    assert result.returncode != 0, result.stdout
+    assert "HTML" in result.stderr
+
+
+@pytest.mark.parametrize("artifact", ["board-summary.html", "crosstabs.html"])
+def test_verifier_rejects_rehashed_confidential_html_support_count(tmp_path, artifact):
+    bundle = _run_bundle(tmp_path, "private", release_profile="confidential", disclosure="complementary")
+    path = bundle / artifact
+    content = path.read_text(encoding="utf-8")
+    old = "<dt>Valid responses</dt><dd>-</dd>" if artifact == "board-summary.html" else "<td>-</td>"
+    assert old in content
+    path.write_text(content.replace(old, old.replace(">-<", ">33<"), 1), encoding="utf-8")
+    _update_artifact_hash(bundle, artifact)
+
+    result = _verify(bundle)
+    assert result.returncode != 0, result.stdout
+    assert "HTML" in result.stderr
+
+
+@pytest.mark.parametrize("kind", ["sidecar", "subdirectory", "preview", "symlink"])
+def test_verifier_rejects_unlisted_confidential_members(tmp_path, kind):
+    bundle = _run_bundle(tmp_path, "private", release_profile="confidential", disclosure="complementary")
+    if kind == "subdirectory":
+        (bundle / "analyst").mkdir()
+    elif kind == "symlink":
+        target = bundle / "board-summary.html"
+        outside = tmp_path / target.name
+        target.rename(outside)
+        try:
+            target.symlink_to(outside)
+        except OSError:
+            pytest.skip("Creating a symlink is unavailable in this environment")
+    elif kind == "preview":
+        shutil.copy(ROOT / "deliverables" / "demo" / "board-preview.png", bundle)
+    else:
+        (bundle / "diagnostics.json").write_text("{}", encoding="utf-8")
+
+    result = _verify(bundle)
+    assert result.returncode != 0, result.stdout
+    assert "directory" in result.stderr.lower() or "symlink" in result.stderr.lower()
+
+
+def test_verifier_accepts_committed_demo_preview_sidecar():
+    result = _verify(ROOT / "deliverables" / "demo")
+    assert result.returncode == 0, result.stderr

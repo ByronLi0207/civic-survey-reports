@@ -5,6 +5,9 @@
   "survey_source": "Synthetic respondent fixture",
   "margins_source": "Synthetic population controls",
   "domains": ["service_area"],
+  "approved_levels": {
+    "service_area": ["Main service area", "Small service area"]
+  },
   "disclosure": "complementary",
   "release_profile": "confidential"
 }

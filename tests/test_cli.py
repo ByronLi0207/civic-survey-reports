@@ -72,6 +72,28 @@ def test_existing_output_and_bad_config_are_safe(tmp_path, capsys):
     assert not destination.exists()
 
 
+@pytest.mark.parametrize(
+    "key, replacement",
+    [
+        ("disclosure", '"disclosure": "complementary", "disclosure": "precision"'),
+        ("weighting", '"weighting": "supplied", "weighting": "raking"'),
+        ("min_n", '"reliability": {"min_n": 50, "min_n": 30}'),
+    ],
+)
+def test_settings_reject_duplicate_json_keys(tmp_path, capsys, key, replacement):
+    original = json.loads((EXAMPLES / "report.json").read_text(encoding="utf-8"))
+    original.pop("disclosure")
+    if key != "disclosure":
+        original["disclosure"] = "precision"
+    config = tmp_path / "settings.json"
+    config.write_text(json.dumps(original)[:-1] + ", " + replacement + "}", encoding="utf-8")
+    target = tmp_path / "duplicate"
+
+    assert call_custom(target, config=config) == 2
+    assert f"Duplicate report settings key '{key}'" in capsys.readouterr().err
+    assert not target.exists()
+
+
 def test_bad_margins_reject_duplicate_instead_of_overwriting(tmp_path):
     from surveykit.cli import read_margins
 
