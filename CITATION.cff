@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use Civic Survey Reports, please cite this software."
+title: "Civic Survey Reports"
+type: software
+authors:
+  - family-names: "{{AUTHOR}}"
+version: "0.1.0"
+date-released: 2026-12-01
+license: MIT
+repository-code: "https://github.com/{{GITHUB_USER}}/upwork-survey"
+keywords:
+  - survey calibration
+  - complex sampling
+  - crosstabs

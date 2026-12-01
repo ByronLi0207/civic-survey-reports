@@ -1,0 +1,143 @@
+{
+  "format_version": 1,
+  "report": {
+    "title": "Fair or poor self-rated health",
+    "population": "Washington residents age 18 and older (civilian calibration controls)",
+    "period": "2024",
+    "survey_source": "CDC Behavioral Risk Factor Surveillance System, 2024",
+    "margins_source": "U.S. Census Bureau, Vintage 2024 civilian population estimates",
+    "analysis_notes": [
+      "The survey covers noninstitutionalized adults. The civilian population controls can include institutional residents.",
+      "The demo rakes the CDC pre-raking design weights to age and sex. CDC uses additional controls for its published weights.",
+      "Race and ethnicity are reporting domains. They are excluded from the calibration controls.",
+      "Singleton PSU policy is average. The input design has 3 singleton strata.",
+      "Publication requires at least 30 responses, 30 effective responses and 8 domain design degrees of freedom. The maximum untrimmed interval width is 30%."
+    ],
+    "board_note": "The interviews cover noninstitutionalized adults. The Census civilian controls can include adults in institutions. Intervals show sampling uncertainty. Use the crosstabs to check subgroup coverage and the reasons for withholding estimates.",
+    "confidence_level": 0.95,
+    "calibration": [
+      {
+        "factor": "age_group",
+        "level": "18-34",
+        "target": 1852513.0,
+        "before": 1118795.3034016285,
+        "after": 1852512.9999752739,
+        "relative_error": 1.3347355022476844e-11,
+        "calibrated": 1852512.9999752739
+      },
+      {
+        "factor": "age_group",
+        "level": "35-49",
+        "target": 1641218.0,
+        "before": 1419894.656319711,
+        "after": 1641217.9999974347,
+        "relative_error": 1.5630635490095377e-12,
+        "calibrated": 1641217.9999974347
+      },
+      {
+        "factor": "age_group",
+        "level": "50-64",
+        "target": 1381684.0,
+        "before": 1586798.9653181033,
+        "after": 1381684.0000137377,
+        "relative_error": 9.942726750479321e-12,
+        "calibrated": 1381684.0000137377
+      },
+      {
+        "factor": "age_group",
+        "level": "65+",
+        "target": 1379589.0,
+        "before": 2110958.0744176027,
+        "after": 1379589.000013608,
+        "relative_error": 9.863821615708783e-12,
+        "calibrated": 1379589.000013608
+      },
+      {
+        "factor": "sex",
+        "level": "Male",
+        "target": 3118030.0,
+        "before": 3053364.95001828,
+        "after": 3118030.0000000442,
+        "relative_error": 1.418774748614838e-14,
+        "calibrated": 3118030.0000000442
+      },
+      {
+        "factor": "sex",
+        "level": "Female",
+        "target": 3136974.0,
+        "before": 3183082.0494386973,
+        "after": 3136974.000000107,
+        "relative_error": 3.414185010165211e-14,
+        "calibrated": 3136974.000000107
+      }
+    ]
+  },
+  "inputs": {
+    "year": 2024,
+    "geography": "Washington State",
+    "population_label": "Washington residents age 18 and older (civilian calibration controls)",
+    "outcome_label": "Fair or poor self-rated health",
+    "base_weight_variable": "_LLCPWT2",
+    "source_rows": 25800,
+    "missing_outcome_rows": 57,
+    "sources": [
+      {
+        "label": "CDC 2024 Behavioral Risk Factor Surveillance System",
+        "url": "https://www.cdc.gov/brfss/annual_data/2024/files/LLCP2024ASC.zip",
+        "documentation_url": "https://www.cdc.gov/brfss/annual_data/annual_2024.html",
+        "sha256": "2f00750dfe3bdb53251eda0557476b119d24b8b502d3b6d8559fbcb5997562e3",
+        "bytes": 53411907
+      },
+      {
+        "label": "U.S. Census Bureau Vintage 2024 civilian population estimates",
+        "url": "https://www2.census.gov/programs-surveys/popest/datasets/2020-2024/state/asrh/sc-est2024-agesex-civ.csv",
+        "documentation_url": "https://www.census.gov/newsroom/press-kits/2025/2024-population-estimates-characteristics.html",
+        "sha256": "46e3881e3bcfa92a58d595ddde127e12cba556235c2afee2b72bcb7f02d5f73d",
+        "bytes": 832279
+      }
+    ]
+  },
+  "design": {
+    "respondents": 25800,
+    "strata": 99,
+    "psus": 25800,
+    "singleton_strata": 3,
+    "lonely_psu": "average"
+  },
+  "calibration": {
+    "iterations": 4,
+    "max_relative_error": 1.3347355022476844e-11
+  },
+  "release_rules": {
+    "min_n": 30,
+    "min_effective_n": 30.0,
+    "min_degrees_of_freedom": 8,
+    "max_ci_width": 0.3
+  },
+  "cell_counts": {
+    "publishable": 55,
+    "unreliable": 5
+  },
+  "artifacts": [
+    {
+      "file": "board-summary.pdf",
+      "bytes": 3645,
+      "sha256": "a1446f6b7e4adabdf8ad14193d479ad84333544c06d7ec0c548fa7b3e401523b"
+    },
+    {
+      "file": "crosstabs.pdf",
+      "bytes": 19219,
+      "sha256": "75526acbc9b1bbe4eba1ca9a9d3bfcc2b8fd308d9b25f06d8a2886c0c5efeb7b"
+    },
+    {
+      "file": "crosstabs.xlsx",
+      "bytes": 18244,
+      "sha256": "2aca3c304d555839dea4838687460a90ca5ad5bad91048398a9d38f4f4299809"
+    },
+    {
+      "file": "estimates.csv",
+      "bytes": 13120,
+      "sha256": "007e5515497a914a42bb972e371955d454961d2c2b84265efd02930d326f4606"
+    }
+  ]
+}
