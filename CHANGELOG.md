@@ -1,11 +1,20 @@
 # Changelog
 
+## 0.5.0
+
+- Added ordered, analyst-approved category levels to confidential reports. Reject unexpected input labels before calibration or export and keep absent approved categories in the report structure.
+- Rejected duplicate JSON configuration keys, including keys inside nested settings.
+- Verified visible HTML tables against the release CSV and manifest. Rejected extra files and nonregular entries in confidential bundles.
+- Required complete R and CDC evidence, resolved the implementation revision when available and pinned R 4.3.3 with survey 4.2.1 for release evidence.
+- Fit complete board wording or fail with an actionable message. Enforced a 240-character displayed-label limit and adjusted workbook row heights for wrapped table names.
+- Moved the Washington deliverables into the README opening and clarified the missing-response and optional CDC cache checks.
+
 ## 0.4.0
 
 - Added distinct board chart labels, a separate reporting-period line and a clear Washington telephone survey frame.
 - Added semantic HTML versions of the board, crosstabs and executive handoff with text alternatives for plotted results.
 - Required an explicit disclosure setting for custom runs. Added a confidential export profile that omits support fields and detailed reasons and can write separate analyst diagnostics.
-- Bound Washington R and CDC evidence to its release manifest and code revision. Retained dated, attributed CDC reference rows and CI run identifiers.
+- Bound Washington R and CDC evidence to its release manifest and code revision. Retained dated, attributed CDC reference rows and included run identifiers when generated in hosted CI.
 - Added the offline raked singleton-average R fixture, expanded Ubuntu coverage to Python 3.11 through 3.14, and added installed-wheel checks for macOS and Windows.
 - Checked credential assignments and authenticated URLs in the public scan and documented image inspection.
 

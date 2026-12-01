@@ -1,11 +1,12 @@
 {
-  "format_version": 2,
-  "release_manifest_sha256": "7d15268c993d687a3a6e29aea9eb085d3e1bc24d793d68f11b332fbae7d3f716",
-  "code_revision": "5b3d54503398c3ebb54fc8c9076fcb081850292f",
+  "format_version": 3,
+  "release_manifest_sha256": "92ed66bafd60849a6bb9f819c19038f9c5b8429e8295d0cfb07614694ec01a62",
+  "code_revision": "97185d2b46bdb0281f7d2b53473a561a309f3dbc",
+  "implementation_tree_sha256": "6f55973f52b85f48f25559eb0c17ce2c6907003a9d398cf72a3e7c68fa137cbc",
   "year": 2024,
   "geography": "Washington State",
   "software": {
-    "civic_survey_reports": "0.4.0",
+    "civic_survey_reports": "0.5.0",
     "python": "3.13.14"
   },
   "sources": [
@@ -25,8 +26,8 @@
     }
   ],
   "r_reference": {
-    "r_version": "4.5.2",
-    "survey_version": "4.5",
+    "r_version": "4.3.3",
+    "survey_version": "4.2.1",
     "cell_count": 60,
     "tolerance": 1e-09,
     "checked_fields": [
@@ -37,9 +38,9 @@
       "standard_error"
     ],
     "discrepancies": {
-      "max_weight_relative_difference": 1.39481569686473e-11,
-      "max_estimate_absolute_difference": 7.1626038433692e-13,
-      "max_se_absolute_difference": 1.7833651222432e-13
+      "max_weight_relative_difference": 1.39789142920624e-11,
+      "max_estimate_absolute_difference": 7.15538739370913e-13,
+      "max_se_absolute_difference": 1.78385084481647e-13
     }
   },
   "cdc_benchmark": {
