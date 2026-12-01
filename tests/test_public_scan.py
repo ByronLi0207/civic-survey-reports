@@ -30,7 +30,7 @@ def test_public_scan_rejects_credential_signatures_without_echoing_them(tmp_path
     if placement in {"index", "history"}:
         git(tmp_path, "add", file.name)
         if placement == "history":
-            author = ["-c", "user.name=ByronLi0207", "-c", "user.email=noreply@example.com"]
+            author = ["-c", "user.name={{AUTHOR}}", "-c", "user.email=noreply@example.com"]
             git(tmp_path, *author, "commit", "--no-gpg-sign", "-qm", "Add temporary fixture")
         file.write_text("Public replacement\n", encoding="utf-8")
         if placement == "history":
