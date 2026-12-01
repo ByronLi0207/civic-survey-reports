@@ -1,6 +1,7 @@
 from xml.etree.ElementTree import fromstring
 from zipfile import ZipFile
 
+import pytest
 from openpyxl import load_workbook
 from pypdf import PdfReader
 
@@ -123,3 +124,53 @@ def test_unreliable_overall_has_no_headline_estimate(tmp_path):
     assert "Withheld" in text
     assert "Unstable interval" in text
     assert "18.5%" not in text
+
+
+def test_chart_and_workbook_follow_raw_table_and_cell_ids(tmp_path):
+    base = estimates()[0]
+    rows = [
+        {**base, "table_id": "[]", "cell_id": "[[],[]]"},
+        {
+            **base, "table": "Overall (overall)", "domain": "Local survey group",
+            "table_id": '["overall"]', "cell_id": '[["overall"],["Local survey group"]]',
+        },
+        {
+            **base, "table": "Other group", "domain": "Different category",
+            "table_id": '["other"]', "cell_id": '[["other"],["Different category"]]',
+        },
+    ]
+    files = write_reports(rows, {"chart_table_id": '["overall"]'}, tmp_path)
+    board = PdfReader(files["board_summary_pdf"]).pages[0].extract_text()
+    assert "Overall (overall)" in board
+    assert "Local survey group" in board
+    assert "Different category" not in board
+    assert "0 of 2 subgroup estimates withheld" in board
+
+    workbook = load_workbook(files["crosstabs_xlsx"])
+    tab = workbook["Crosstabs"]
+    headings = [item.value for item in tab[4]]
+    assert headings[-2:] == ["Table ID", "Cell ID"]
+    assert tab.cell(6, 15).value == '["overall"]'
+    assert tab.cell(6, 16).value == '[["overall"],["Local survey group"]]'
+    workbook.close()
+
+
+def test_board_rejects_explicit_aggregate_chart_selection(tmp_path):
+    with pytest.raises(ValueError, match="chart_table_id.*subgroup"):
+        write_reports(estimates(), {"chart_table_id": "[]"}, tmp_path)
+
+
+def test_workbook_includes_calibration_adjustment_diagnostics(tmp_path):
+    files = write_reports(
+        estimates(),
+        {
+            "calibration": [{"factor": "age_group", "level": "18-24", "target": 125}],
+            "weight_adjustments": {"min": 0.5, "p05": 0.8, "median": 1, "p95": 1.2, "max": 1.7},
+        },
+        tmp_path,
+    )
+    workbook = load_workbook(files["crosstabs_xlsx"])
+    rows = list(workbook["Calibration"].values)
+    assert any("Calibrated weight / starting weight" in row for row in rows)
+    assert any(row[:5] == (0.5, 0.8, 1, 1.2, 1.7) for row in rows)
+    workbook.close()

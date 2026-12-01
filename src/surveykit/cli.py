@@ -12,19 +12,22 @@ import math
 import sys
 import tempfile
 from collections import Counter
+from importlib.metadata import version
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from .reports import write_reports
-from .statistics import ReliabilityRules, estimate_crosstabs, rake
+from .statistics import ReliabilityRules, estimate_crosstabs, rake, table_identity
 
 
 DESIGN_FIELDS = {"stratum", "psu", "base_weight", "outcome", "weight"}
 DISPLAY_FIELDS = ("title", "population", "period", "survey_source", "margins_source")
 SETTING_FIELDS = set(DISPLAY_FIELDS) | {
-    "domains", "lonely_psu", "reliability", "analysis_notes", "board_note",
+    "domains", "lonely_psu", "reliability", "analysis_notes", "board_note", "chart_table", "disclosure",
 }
+CALIBRATION_OPTIONS = {"tolerance": 1e-9, "max_iterations": 1000}
 PUBLIC_STATISTICS = {
     "estimate", "standard_error", "margin_of_error", "lower", "upper",
 }
@@ -83,6 +86,17 @@ def read_respondents(content: bytes) -> pd.DataFrame:
     return frame
 
 
+def _domain(entry) -> tuple[str, ...]:
+    names = [entry] if isinstance(entry, str) else entry
+    if (
+        not isinstance(names, list) or not names
+        or any(not isinstance(name, str) or not name.strip() or name in DESIGN_FIELDS for name in names)
+        or len(names) != len(set(names))
+    ):
+        raise ValueError("each domain must use distinct categorical column names")
+    return tuple(names)
+
+
 def parse_settings(raw: dict, margins: dict) -> tuple[dict, tuple, str, ReliabilityRules]:
     if not isinstance(raw, dict):
         raise ValueError("report settings must be a JSON object")
@@ -109,18 +123,19 @@ def parse_settings(raw: dict, margins: dict) -> tuple[dict, tuple, str, Reliabil
     raw_domains = raw.get("domains", list(margins))
     if not isinstance(raw_domains, list) or not raw_domains:
         raise ValueError("domains must be a nonempty array of column names or arrays of column names")
-    domains: list[tuple[str, ...]] = []
-    for entry in raw_domains:
-        names = [entry] if isinstance(entry, str) else entry
-        if (
-            not isinstance(names, list) or not names
-            or any(not isinstance(name, str) or not name or name in DESIGN_FIELDS for name in names)
-            or len(names) != len(set(names))
-        ):
-            raise ValueError("each domain must use distinct categorical column names")
-        domains.append(tuple(names))
+    domains = [_domain(entry) for entry in raw_domains]
     if len(domains) != len(set(domains)):
         raise ValueError("report settings contain duplicate domains")
+    chart = _domain(raw["chart_table"]) if "chart_table" in raw else (
+        ("age_group",) if ("age_group",) in domains else domains[0]
+    )
+    if chart not in domains:
+        raise ValueError("chart_table must match a requested domain in the same factor order")
+    metadata["chart_table_id"] = table_identity(chart)
+    disclosure = raw.get("disclosure", "precision")
+    if disclosure not in ("precision", "complementary"):
+        raise ValueError("disclosure must be precision or complementary")
+    metadata["disclosure"] = disclosure
     lonely = raw.get("lonely_psu", "fail")
     if lonely not in ("fail", "average"):
         raise ValueError("lonely_psu must be fail or average")
@@ -183,8 +198,32 @@ def write_estimates(rows: list, path: Path) -> None:
 
 def build_bundle(frame: pd.DataFrame, margins: dict, settings: dict, inputs: dict, output: Path) -> dict:
     metadata, domains, lonely, rules = parse_settings(settings, margins)
-    calibration = rake(frame, margins)
+    calibration = rake(frame, margins, **CALIBRATION_OPTIONS)
     rows = estimate_crosstabs(calibration.data, domains=domains, margins=margins, rules=rules, lonely_psu=lonely)
+    disclosure = metadata["disclosure"]
+    if disclosure == "complementary":
+        from .disclosure import apply_complementary_suppression
+
+        rows = apply_complementary_suppression(calibration.data, rows)
+        disclosure_note = (
+            "Complementary suppression screens exact recovery of withheld weighted numerators from "
+            "rates and bases in this bundle. Confidential releases require a separate disclosure review."
+        )
+    else:
+        disclosure_note = (
+            "Precision flags screen statistical reliability. Overlapping published cells can reveal "
+            "some withheld estimates by differencing."
+        )
+    with np.errstate(over="ignore"):
+        factors = calibration.data["weight"] / calibration.data["base_weight"]
+    if not np.isfinite(factors).all():
+        raise ValueError("Some weight adjustment factors exceed the numeric range. Check starting weights.")
+    adjustments = {
+        name: float(value) for name, value in zip(
+            ("min", "p05", "median", "p95", "max"),
+            factors.quantile([0, 0.05, 0.5, 0.95, 1]),
+        )
+    }
     balance = []
     for item in calibration.balance:
         record = dataclasses.asdict(item)
@@ -195,6 +234,7 @@ def build_bundle(frame: pd.DataFrame, margins: dict, settings: dict, inputs: dic
     metadata.update(
         confidence_level=0.95,
         calibration=balance,
+        weight_adjustments=adjustments,
         analysis_notes=[
             *metadata["analysis_notes"],
             (
@@ -207,11 +247,19 @@ def build_bundle(frame: pd.DataFrame, margins: dict, settings: dict, inputs: dic
                 f"and {rule_values['min_degrees_of_freedom']} domain design degrees of freedom. "
                 f"The maximum untrimmed interval width is {rule_values['max_ci_width']:.0%}."
             ),
+            disclosure_note,
         ],
     )
     counts = Counter(row.status for row in rows)
     manifest = {
-        "format_version": 1,
+        "format_version": 2,
+        "software": {"name": "civic-survey-reports", "version": version("civic-survey-reports")},
+        "analysis": {
+            "domains": [[domain] if isinstance(domain, str) else list(domain) for domain in domains],
+            "chart_table": json.loads(metadata["chart_table_id"]),
+            "disclosure": disclosure,
+            "confidence_level": metadata["confidence_level"],
+        },
         "report": metadata,
         "inputs": inputs,
         "design": {
@@ -222,8 +270,11 @@ def build_bundle(frame: pd.DataFrame, margins: dict, settings: dict, inputs: dic
             "lonely_psu": lonely,
         },
         "calibration": {
+            "method": "raking",
+            **CALIBRATION_OPTIONS,
             "iterations": calibration.iterations,
             "max_relative_error": calibration.max_relative_error,
+            "adjustment_factors": adjustments,
         },
         "release_rules": rule_values,
         "cell_counts": dict(sorted(counts.items())),

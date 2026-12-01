@@ -1,8 +1,10 @@
 """Raking, stratified cluster variance, and publication checks for proportions."""
 
+import json
+from collections import Counter
 from dataclasses import dataclass
 from itertools import product
-from math import isclose, isfinite, sqrt
+from math import isclose, isfinite, prod, sqrt
 from numbers import Integral, Real
 from typing import Mapping, Sequence
 
@@ -12,6 +14,22 @@ from scipy.stats import t
 
 Margins = Mapping[str, Mapping[str, float]]
 Domain = str | tuple[str, ...]
+OVERALL_TABLE_ID = "[]"
+OVERALL_CELL_ID = "[[],[]]"
+MAX_REPORT_CELLS = 500
+MAX_RECORD_CELL_PAIRS = 100_000_000
+MAX_CALIBRATION_COLUMNS = 256
+MAX_CALIBRATION_ELEMENTS = 10_000_000
+
+
+def table_identity(factors: Sequence[str]) -> str:
+    """Serialize a table's ordered raw factor names."""
+    return json.dumps(list(factors), ensure_ascii=False, separators=(",", ":"))
+
+
+def cell_identity(factors: Sequence[str], levels: Sequence[str]) -> str:
+    """Serialize a cell's raw factors and levels without delimiter collisions."""
+    return json.dumps([list(factors), list(levels)], ensure_ascii=False, separators=(",", ":"))
 
 
 @dataclass(frozen=True)
@@ -66,6 +84,8 @@ class Estimate:
     degrees_of_freedom: int
     status: str
     reasons: tuple[str, ...]
+    table_id: str
+    cell_id: str
 
 
 def _positive_number(value):
@@ -249,10 +269,20 @@ class _Design:
 
 
 def _calibration_basis(controls, root_weights):
-    columns = [root_weights]
+    columns = 1 + sum(len(targets) - 1 for _, targets in controls.values())
+    records = len(root_weights)
+    if columns > MAX_CALIBRATION_COLUMNS or records * columns > MAX_CALIBRATION_ELEMENTS:
+        raise ValueError(
+            f"The calibration variance matrix needs {records:,} rows and {columns:,} columns. "
+            "Use fewer calibration controls, combine sparse levels or analyze a smaller population."
+        )
+    matrix = np.empty((records, columns), order="F")
+    matrix[:, 0] = root_weights
+    column = 1
     for codes, targets in controls.values():
-        columns.extend(root_weights * (codes == i) for i in range(1, len(targets)))
-    matrix = np.column_stack(columns)
+        for level_index in range(1, len(targets)):
+            matrix[:, column] = root_weights * (codes == level_index)
+            column += 1
     # With structural zeros some controls can be aliased. Project on their
     # joint column space without requiring the model matrix to have full rank.
     basis, singular_values, _ = np.linalg.svd(matrix, full_matrices=False)
@@ -270,14 +300,17 @@ def _outcomes(data):
     return values
 
 
-def _cell_estimate(table, label, selected, outcome, weights, root_weights, design, basis, rules):
+def _cell_estimate(
+    table, label, selected, outcome, weights, root_weights, design, basis, rules,
+    *, table_id, cell_id,
+):
     valid = selected & ~np.isnan(outcome)
     n = int(valid.sum())
     n_missing = int(selected.sum()) - n
     if n == 0:
         return Estimate(
             table, label, 0, n_missing, 0.0, None, None, None, None, None,
-            0.0, 0, "unavailable", ("No valid responses",),
+            0.0, 0, "unavailable", ("No valid responses",), table_id, cell_id,
         )
 
     valid_weights = weights[valid]
@@ -319,8 +352,25 @@ def _cell_estimate(table, label, selected, outcome, weights, root_weights, desig
 
     return Estimate(
         table, label, n, n_missing, total, proportion, standard_error, margin, lower, upper,
-        effective_n, df, "unreliable" if reasons else "publishable", tuple(reasons),
+        effective_n, df, "unreliable" if reasons else "publishable", tuple(reasons), table_id, cell_id,
     )
+
+
+def _distinct_labels(labels, details, *, reserved=()):
+    counts = Counter(labels)
+    occupied = set(reserved).union(counts)
+    for label, detail in zip(labels, details):
+        if counts[label] == 1 and label not in reserved:
+            yield label
+            continue
+        display = f"{label} ({detail})"
+        unique = display
+        suffix = 2
+        while unique in occupied:
+            unique = f"{display} [{suffix}]"
+            suffix += 1
+        occupied.add(unique)
+        yield unique
 
 
 def estimate_crosstabs(
@@ -353,25 +403,31 @@ def estimate_crosstabs(
     _check_columns(data, ["stratum", "psu", "outcome", weight_column, *factors])
     if margins is not None and weight_column != "weight":
         raise ValueError("Calibration variance requires the raked 'weight' column.")
-
-    weights = _weights(data[weight_column], weight_column)
-    root_weights = np.sqrt(weights)
-    outcome = _outcomes(data)
-    design = _Design.from_data(data, lonely_psu)
-    basis = None
-    if margins is not None:
-        basis = _calibration_basis(_margin_arrays(data, margins), root_weights)
+    controls = _margin_arrays(data, margins) if margins is not None else None
 
     values = {factor: _labels(data[factor], factor).to_numpy() for factor in factors}
     levels = {
         factor: list(margins[factor]) if margins and factor in margins else sorted(set(labels))
         for factor, labels in values.items()
     }
+    cell_count = 1 + sum(prod(len(levels[name]) for name in group) for group in groups)
+    if cell_count > MAX_REPORT_CELLS or len(data) * cell_count > MAX_RECORD_CELL_PAIRS:
+        raise ValueError(
+            f"The requested cross tabulations imply {cell_count:,} cells over {len(data):,} records. "
+            "Use fewer tables or combine category levels."
+        )
+
+    weights = _weights(data[weight_column], weight_column)
+    root_weights = np.sqrt(weights)
+    outcome = _outcomes(data)
+    design = _Design.from_data(data, lonely_psu)
+    basis = _calibration_basis(controls, root_weights) if controls is not None else None
     rules = rules or ReliabilityRules()
     rows = [
         _cell_estimate(
             "Overall", "All respondents", np.ones(len(data), dtype=bool),
             outcome, weights, root_weights, design, basis, rules,
+            table_id=OVERALL_TABLE_ID, cell_id=OVERALL_CELL_ID,
         ),
     ]
     display_names = {
@@ -379,16 +435,26 @@ def estimate_crosstabs(
         else factor.replace("_", " ").capitalize()
         for factor in factors
     }
-    for group in groups:
-        table = " x ".join(display_names[factor] for factor in group)
-        for combination in product(*(levels[factor] for factor in group)):
+    table_labels = [" x ".join(display_names[factor] for factor in group) for group in groups]
+    table_labels = _distinct_labels(
+        table_labels, (", ".join(group) for group in groups), reserved=("Overall",),
+    )
+    for group, table in zip(groups, table_labels):
+        table_id = table_identity(group)
+        combinations = list(product(*(levels[factor] for factor in group)))
+        domain_labels = _distinct_labels(
+            [" / ".join(combination) for combination in combinations],
+            (json.dumps(combination, ensure_ascii=False) for combination in combinations),
+        )
+        for combination, display in zip(combinations, domain_labels):
             selected = np.ones(len(data), dtype=bool)
             for factor, level in zip(group, combination):
                 selected &= values[factor] == level
             rows.append(
                 _cell_estimate(
-                    table, " / ".join(combination), selected, outcome, weights,
+                    table, display, selected, outcome, weights,
                     root_weights, design, basis, rules,
+                    table_id=table_id, cell_id=cell_identity(group, combination),
                 )
             )
     return rows

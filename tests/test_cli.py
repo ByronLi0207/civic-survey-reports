@@ -1,10 +1,16 @@
 import csv
+import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 from openpyxl import load_workbook
+from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 from pypdf import PdfReader
+from reportlab.pdfgen.canvas import Canvas
 
 from surveykit.cli import main
 
@@ -25,6 +31,13 @@ def test_custom_input_emits_complete_linked_bundle(tmp_path):
     path = tmp_path / "quarter"
     assert call_custom(path) == 0
     manifest = json.loads((path / "manifest.json").read_text())
+    assert manifest["format_version"] == 2
+    assert manifest["software"]["version"]
+    assert manifest["analysis"]["domains"] == [
+        ["age_group"], ["sex"], ["age_group", "sex"], ["service_area"],
+    ]
+    assert manifest["analysis"]["disclosure"] == "precision"
+    assert manifest["calibration"]["adjustment_factors"]["min"] > 0
     assert manifest["inputs"]["respondents"]["rows"] == 96
     assert len(manifest["inputs"]["respondents"]["sha256"]) == 64
     assert manifest["calibration"]["max_relative_error"] < 1e-8
@@ -65,3 +78,122 @@ def test_bad_margins_reject_duplicate_instead_of_overwriting(tmp_path):
     margins.write_text("factor,level,target\nage,Adult,100\nage,Adult,110\n")
     with pytest.raises(ValueError, match="duplicate margin"):
         read_margins(margins)
+
+
+def test_chart_setting_resolves_raw_table_and_rejects_unknown_table(tmp_path, capsys):
+    settings = json.loads((EXAMPLES / "report.json").read_text())
+    settings["chart_table"] = ["sex"]
+    config = tmp_path / "settings.json"
+    config.write_text(json.dumps(settings))
+    path = tmp_path / "with-chart"
+    assert call_custom(path, config=config) == 0
+    manifest = json.loads((path / "manifest.json").read_text())
+    assert manifest["analysis"]["chart_table"] == ["sex"]
+    assert "\nSex\nWeighted estimates" in PdfReader(path / "board-summary.pdf").pages[0].extract_text()
+
+    settings["chart_table"] = "unknown"
+    config.write_text(json.dumps(settings))
+    assert call_custom(tmp_path / "invalid-chart", config=config) == 2
+    assert "chart_table must match" in capsys.readouterr().err
+    assert not (tmp_path / "invalid-chart").exists()
+
+
+def test_complementary_policy_reaches_all_exports(tmp_path):
+    settings = json.loads((EXAMPLES / "report.json").read_text())
+    settings.update(domains=["service_area"], disclosure="complementary")
+    config = tmp_path / "settings.json"
+    config.write_text(json.dumps(settings))
+    path = tmp_path / "protected"
+    assert call_custom(path, config=config) == 0
+    with (path / "estimates.csv").open(newline="") as stream:
+        rows = {row["domain"]: row for row in csv.DictReader(stream)}
+    assert rows["All respondents"]["status"] == "publishable"
+    assert rows["Main service area"]["status"] == "unreliable"
+    assert "Complementary suppression" in rows["Main service area"]["reasons"]
+    assert not rows["Main service area"]["estimate"]
+    assert not rows["Small service area"]["estimate"]
+    workbook = load_workbook(path / "crosstabs.xlsx", read_only=True)
+    try:
+        values = list(workbook["Crosstabs"].values)
+        records = {row[1]: dict(zip(values[3], row)) for row in values[4:]}
+        assert records["Main service area"]["Estimate"] is None
+        assert "Complementary suppression" in records["Main service area"]["Reason"]
+    finally:
+        workbook.close()
+    report = "\n".join(page.extract_text() for page in PdfReader(path / "crosstabs.pdf").pages)
+    assert "Complementary suppression" in report
+
+
+def sync_artifact_hash(bundle, filename):
+    content = (bundle / filename).read_bytes()
+    path = bundle / "manifest.json"
+    manifest = json.loads(path.read_text())
+    item = next(item for item in manifest["artifacts"] if item["file"] == filename)
+    item.update(bytes=len(content), sha256=hashlib.sha256(content).hexdigest())
+    path.write_text(json.dumps(manifest))
+
+
+def verify_bundle(bundle, *flags):
+    script = EXAMPLES.parent / "scripts" / "verify_bundle.py"
+    return subprocess.run(
+        [sys.executable, str(script), str(bundle), *map(str, flags)], capture_output=True, text=True, check=False,
+    )
+
+
+def test_verifier_joins_sorted_workbook_by_cell_id_and_checks_reasons(tmp_path):
+    bundle = tmp_path / "quarter"
+    assert call_custom(bundle) == 0
+    workbook_path = bundle / "crosstabs.xlsx"
+    workbook = load_workbook(workbook_path)
+    sheet = workbook["Crosstabs"]
+    rows = list(sheet.values)[4:]
+    for number, row in enumerate(reversed(rows), 5):
+        for column, value in enumerate(row, 1):
+            sheet.cell(number, column).value = value
+    workbook.save(workbook_path)
+    sync_artifact_hash(bundle, workbook_path.name)
+    check = verify_bundle(bundle)
+    assert check.returncode == 0, check.stderr
+
+    withheld = next(number for number in range(5, sheet.max_row + 1) if sheet.cell(number, 13).value == "Suppressed")
+    sheet.cell(withheld, 14).value = "Incorrect reason"
+    workbook.save(workbook_path)
+    workbook.close()
+    sync_artifact_hash(bundle, workbook_path.name)
+    check = verify_bundle(bundle)
+    assert check.returncode == 1
+    assert "Workbook and CSV labels, statuses or reasons differ" in check.stderr
+
+
+def test_verifier_detects_a_rehashed_board_with_the_wrong_headline(tmp_path):
+    bundle = tmp_path / "quarter"
+    assert call_custom(bundle) == 0
+    path = bundle / "board-summary.pdf"
+    fake = Canvas(str(path), invariant=1)
+    fake.drawString(50, 500, "Overall estimate 99.9%")
+    fake.showPage()
+    fake.save()
+    sync_artifact_hash(bundle, path.name)
+    check = verify_bundle(bundle)
+    assert check.returncode == 1
+    assert "Board summary and CSV headline or subgroup counts differ" in check.stderr
+
+
+def test_verifier_detects_wrong_preview_pixels_even_with_the_right_pdf_hash(tmp_path):
+    bundle = tmp_path / "quarter"
+    assert call_custom(bundle) == 0
+    board = bundle / "board-summary.pdf"
+    preview = bundle / "board-preview.png"
+    builder = EXAMPLES.parent / "scripts" / "build_preview.py"
+    subprocess.run([sys.executable, str(builder), str(board), str(preview)], check=True)
+    check = verify_bundle(bundle, "--preview", preview)
+    assert check.returncode == 0, check.stderr
+
+    with Image.open(preview) as original:
+        size = original.size
+    metadata = PngInfo()
+    metadata.add_text("Board PDF SHA-256", hashlib.sha256(board.read_bytes()).hexdigest())
+    Image.new("RGB", size, "white").save(preview, pnginfo=metadata)
+    check = verify_bundle(bundle, "--preview", preview)
+    assert check.returncode == 1
+    assert "The preview pixels differ from the board PDF" in check.stderr
