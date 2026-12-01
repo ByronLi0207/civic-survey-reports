@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, is_dataclass
+from functools import cache
 from math import ceil, isfinite
 from numbers import Real
 from pathlib import Path
@@ -21,7 +22,8 @@ from reportlab.lib.colors import HexColor, white
 from reportlab.lib.enums import TA_LEFT, TA_RIGHT
 from reportlab.lib.pagesizes import landscape, letter
 from reportlab.lib.styles import ParagraphStyle
-from reportlab.pdfbase.pdfmetrics import stringWidth
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 from reportlab.platypus import KeepTogether, LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
@@ -39,6 +41,11 @@ OCHRE = "75490E"
 AMBER = "FCF0DB"
 
 PRODUCT = "Civic Survey Reports"
+BOARD_CHART_LIMIT = 8
+BOARD_CHART_LABEL_WIDTH = 132
+REPORT_FONTS = ("DejaVuLGCSans", "DejaVuLGCSans-Bold")
+WEIGHTING_LABEL = {"raking": "Raking", "supplied": "Supplied final weights"}
+RELEASE_LABEL = {"precision": "Precision screening", "complementary": "Complementary suppression"}
 STATUS = {"publishable": "Published", "unreliable": "Suppressed", "unavailable": "Unavailable"}
 XLSX_HEADERS = (
     "Table", "Domain", "Estimate", "CI lower", "CI upper", "Margin of error (pp)", "SE (pp)",
@@ -78,6 +85,7 @@ def write_reports(rows, metadata: Mapping, output_dir: str | Path) -> dict[str, 
 
     groups = _groups(data)
     chart_id = _chart_identity(groups, metadata)
+    _validate_glyphs(data, metadata)
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
     paths = {
@@ -97,6 +105,57 @@ def _title(metadata: Mapping) -> str:
 
 def _scope(metadata: Mapping) -> str:
     return " / ".join(str(metadata[key]) for key in ("population", "period") if metadata.get(key))
+
+
+@cache
+def _embedded_font_names() -> tuple[str, str]:
+    folder = Path(__file__).with_name("fonts")
+    for name in REPORT_FONTS:
+        pdfmetrics.registerFont(TTFont(name, str(folder / f"{name}.ttf")))
+    return REPORT_FONTS
+
+
+def _font_name(bold=False) -> str:
+    return _embedded_font_names()[int(bold)]
+
+
+def _validate_glyphs(rows: list[dict], metadata: Mapping) -> None:
+    normal, bold = (pdfmetrics.getFont(name) for name in _embedded_font_names())
+    regular_glyphs = {point for point, index in normal.face.charToGlyph.items() if index}
+    bold_glyphs = {point for point, index in bold.face.charToGlyph.items() if index}
+    supported = regular_glyphs & bold_glyphs
+    strings = [
+        _title(metadata),
+        _scope(metadata),
+        str(metadata.get("board_note") or ""),
+        *(text for _, text in _method_notes(metadata)),
+        *(str(label) for row in rows for label in (row["table"], row["domain"], _reason(row))),
+        *(str(label) for row in _calibration(metadata) for label in row[:2]),
+    ]
+    missing = sorted({ord(char) for text in strings for char in text if char not in "\r\n\t"} - supported)
+    if missing:
+        codes = ", ".join(f"U+{point:04X}" for point in missing[:8])
+        raise ValueError(
+            f"Report text contains unsupported PDF glyphs ({codes}). "
+            "Use labels covered by the bundled DejaVu LGC Sans font."
+        )
+
+
+def _weighting_method(metadata: Mapping) -> str:
+    return WEIGHTING_LABEL[metadata.get("weighting", "raking")]
+
+
+def _release_policy(metadata: Mapping) -> str:
+    return RELEASE_LABEL[metadata.get("disclosure", "precision")]
+
+
+def _sources(metadata: Mapping) -> list[tuple[str, str]]:
+    controls = (
+        ("weights_source", "Weight source") if metadata.get("weighting") == "supplied"
+        else ("margins_source", "Population controls")
+    )
+    keys = (("survey_source", "Survey source"), controls)
+    return [(label, str(metadata[key])) for key, label in keys if metadata.get(key)]
 
 
 def _confidence(metadata: Mapping) -> str:
@@ -132,18 +191,24 @@ def _points(row: Mapping, field: str):
 
 
 def _method_notes(metadata: Mapping) -> list[tuple[str, str]]:
+    supplied = metadata.get("weighting") == "supplied"
+    weighting = (
+        "Supplied final weights are used as provided. "
+        "Rates exclude missing outcomes from their denominators."
+        if supplied else
+        "Raking aligns the weighted sample with the supplied population margins. "
+        "Rates use the calibrated weights and exclude missing outcomes from their denominators."
+    )
+    design = "strata and primary sampling units" if supplied else "calibration residuals, strata and primary sampling units"
     notes = [
-        (
-            "Weighting",
-            "Raking aligns the weighted sample with the supplied population margins. "
-            "Rates use the calibrated weights and exclude missing outcomes from their denominators.",
-        ),
+        ("Weighting method", weighting),
         (
             "Uncertainty",
-            "Standard errors use Taylor linearization with calibration residuals, strata and primary sampling units. "
+            f"Standard errors use Taylor linearization with {design}. "
             f"Margins of error use a t critical value at {_confidence(metadata)} confidence and are in percentage points. "
             "Interval bounds are clipped to 0% and 100%. The intervals are pointwise.",
         ),
+        ("Release policy", _release_policy(metadata)),
         (
             "Support and release",
             "Valid and missing n are unweighted counts. Effective n is Kish's weight-based diagnostic. "
@@ -151,9 +216,7 @@ def _method_notes(metadata: Mapping) -> list[tuple[str, str]]:
             "Suppressed and unavailable cells show the reason and omit the rate and its uncertainty.",
         ),
     ]
-    for key, label in (("survey_source", "Survey source"), ("margins_source", "Population controls")):
-        if metadata.get(key):
-            notes.append((label, str(metadata[key])))
+    notes.extend(_sources(metadata))
     for note in metadata.get("analysis_notes", ()):
         notes.append(("Analysis note", str(note)))
     return notes
@@ -315,7 +378,7 @@ def _color(hex_color: str):
 def _paragraph(text, size: int = 10, color: str = INK, bold: bool = False, **layout) -> Paragraph:
     style = ParagraphStyle(
         "report",
-        fontName="Helvetica-Bold" if bold else "Helvetica",
+        fontName=_font_name(bold),
         textColor=_color(color),
         fontSize=size,
         leading=size * 1.24,
@@ -353,6 +416,11 @@ def _report_table(
         ("TOPPADDING", (0, 0), (-1, -1), 5),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
         ("LINEBELOW", (0, -1), (-1, -1), 0.5, _color(LINE)),
+        *(
+            (position, (column, 1), (column, -1), 4)
+            for column in numeric_columns
+            for position in ("LEFTPADDING", "RIGHTPADDING")
+        ),
     ]))
     return table
 
@@ -455,7 +523,7 @@ def _write_crosstabs(groups: dict[str, list[dict]], metadata: Mapping, path: Pat
 
 
 def _text(page, x: float, y: float, text: str, size: int, color: str, *, bold: bool = False, align: str = "left"):
-    page.setFont("Helvetica-Bold" if bold else "Helvetica", size)
+    page.setFont(_font_name(bold), size)
     page.setFillColor(_color(color))
     if align == "right":
         page.drawRightString(x, y, text)
@@ -480,10 +548,11 @@ def _draw_para(
 
 
 def _fit(text: str, width: float, size: int, *, bold=False) -> str:
-    font = "Helvetica-Bold" if bold else "Helvetica"
-    if stringWidth(text, font, size) <= width:
+    text = " ".join(text.split())
+    font = _font_name(bold)
+    if pdfmetrics.stringWidth(text, font, size) <= width:
         return text
-    while stringWidth(text + "...", font, size) > width:
+    while pdfmetrics.stringWidth(text + "...", font, size) > width:
         text = text[:-1]
     return text.rstrip() + "..."
 
@@ -516,18 +585,32 @@ def _axis_scale(bounds: Iterable[float]) -> tuple[float, float]:
     return limit, step
 
 
+def board_chart_heading(table: str) -> str:
+    """Return the visible heading of the board subgroup chart."""
+    return _fit(table, 480, 17, bold=True)
+
+
+def board_chart_display_row(row: Mapping) -> tuple[str, ...]:
+    """Return the visible chart row text in reading order."""
+    label = _fit(str(row["domain"]), BOARD_CHART_LABEL_WIDTH, 10)
+    estimate, lower, upper = (_published(row, field) for field in ("estimate", "lower", "upper"))
+    if estimate is None or lower is None or upper is None:
+        return label, STATUS[row["status"]]
+    return label, f"{estimate:.1%}", f"{lower:.1%} to {upper:.1%}"
+
+
 def _plot_domains(page, table: str, rows: list[dict], confidence: str):
     page.setFillColor(white)
     page.setStrokeColor(_color(LINE))
     page.roundRect(48, 174, 516, 303, 9, fill=1, stroke=1)
-    _text(page, 66, 448, _fit(table, 480, 17, bold=True), 17, NAVY, bold=True)
+    _text(page, 66, 448, board_chart_heading(table), 17, NAVY, bold=True)
     _text(page, 66, 429, f"Weighted estimates with {confidence} confidence intervals", 10, SLATE)
-    plotted = rows[:8]
+    plotted = rows[:BOARD_CHART_LIMIT]
     axis_upper, step = _axis_scale(
         min(1.0, value) for row in plotted if (value := _published(row, "upper")) is not None
     )
-    start_x = 222
-    end_x = 479
+    start_x = 212
+    end_x = 427
     chart_bottom = 218
     chart_top = 412
 
@@ -551,12 +634,13 @@ def _plot_domains(page, table: str, rows: list[dict], confidence: str):
     top = (chart_top + chart_bottom + spacing * len(plotted)) / 2
     for index, row in enumerate(plotted):
         y = top - (index + 0.5) * spacing
-        _text(page, 66, y - 3, _fit(str(row["domain"]), 143, 10), 10, INK)
+        label, metric, *interval = board_chart_display_row(row)
+        _text(page, 66, y - 3, label, 10, INK)
+        if not interval:
+            _text(page, 545, y - 3, metric, 8, OCHRE, bold=True, align="right")
+            continue
         estimate = _published(row, "estimate")
         lower, upper = (_published(row, field) for field in ("lower", "upper"))
-        if estimate is None or lower is None or upper is None:
-            _text(page, 552, y - 3, STATUS[row["status"]], 8, OCHRE, bold=True, align="right")
-            continue
         low_x, high_x = (x_position(value) for value in (lower, upper))
         page.setLineWidth(1.4)
         page.setStrokeColor(_color(TEAL))
@@ -565,7 +649,8 @@ def _plot_domains(page, table: str, rows: list[dict], confidence: str):
             page.line(x, y - 3, x, y + 3)
         page.setFillColor(_color(TEAL))
         page.circle(x_position(estimate), y, 3.6, fill=1, stroke=0)
-        _text(page, 545, y - 3, f"{estimate:.1%}", 10, TEAL, bold=True, align="right")
+        _text(page, 545, y + 1, metric, 10, TEAL, bold=True, align="right")
+        _text(page, 545, y - 10, interval[0], 8, SLATE, align="right")
 
     if len(rows) > len(plotted):
         _text(page, 66, 187, f"First {len(plotted)} of {len(rows)} rows shown. See the crosstabs for all groups.", 8, SLATE)
@@ -596,15 +681,18 @@ def _write_board(groups: dict[str, list[dict]], chart_id: str | None, metadata: 
     domain_rows = [row for key, group in groups.items() if key != OVERALL_TABLE_ID for row in group]
     withheld = sum(row["status"] != "publishable" for row in domain_rows)
     _text(page, 48, 146, f"{withheld:,} of {len(domain_rows):,} subgroup estimates withheld", 12, NAVY, bold=True)
+    _text(page, 48, 127, "Release policy", 9, SLATE, bold=True)
+    _text(page, 132, 127, _release_policy(metadata), 9, INK)
+    _text(page, 313, 127, "Weighting method", 9, SLATE, bold=True)
+    _text(page, 414, 127, _weighting_method(metadata), 9, INK)
     note = metadata.get("board_note") or (
-        "Population weights adjust the sample to the supplied controls. Intervals show sampling uncertainty. "
-        "See the crosstabs for coverage limits and rules for withholding an estimate."
+        "Intervals show sampling uncertainty. See the crosstabs for coverage limits and rules for withholding an estimate."
     )
-    _draw_para(page, str(note), 48, 132, 516, 10, SLATE, max_height=60)
+    _draw_para(page, str(note), 48, 113, 516, 10, SLATE, max_height=50)
     page.setStrokeColor(_color(LINE))
-    page.line(48, 64, 564, 64)
-    sources = " / ".join(str(metadata[key]) for key in ("survey_source", "margins_source") if metadata.get(key))
+    page.line(48, 57, 564, 57)
+    sources = " / ".join(value for _, value in _sources(metadata))
     if sources:
-        _draw_para(page, sources, 48, 50, 516, 8, SLATE, max_height=37)
+        _draw_para(page, sources, 48, 45, 516, 8, SLATE, max_height=37)
     page.showPage()
     page.save()

@@ -1,0 +1,9 @@
+{
+  "title": "Fair or poor self-rated health",
+  "population": "Illustrative service region adults",
+  "period": "Example quarterly wave",
+  "survey_source": "Synthetic respondent fixture",
+  "weighting": "supplied",
+  "weights_source": "Synthetic final weights",
+  "domains": ["age_group", "sex"]
+}

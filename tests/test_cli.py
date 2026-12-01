@@ -31,12 +31,13 @@ def test_custom_input_emits_complete_linked_bundle(tmp_path):
     path = tmp_path / "quarter"
     assert call_custom(path) == 0
     manifest = json.loads((path / "manifest.json").read_text())
-    assert manifest["format_version"] == 2
+    assert manifest["format_version"] == 3
     assert manifest["software"]["version"]
     assert manifest["analysis"]["domains"] == [
         ["age_group"], ["sex"], ["age_group", "sex"], ["service_area"],
     ]
     assert manifest["analysis"]["disclosure"] == "precision"
+    assert manifest["analysis"]["weighting"] == "raking"
     assert manifest["calibration"]["adjustment_factors"]["min"] > 0
     assert manifest["inputs"]["respondents"]["rows"] == 96
     assert len(manifest["inputs"]["respondents"]["sha256"]) == 64
@@ -122,6 +123,56 @@ def test_complementary_policy_reaches_all_exports(tmp_path):
         workbook.close()
     report = "\n".join(page.extract_text() for page in PdfReader(path / "crosstabs.pdf").pages)
     assert "Complementary suppression" in report
+
+
+def test_fractional_precision_limit_is_reported_without_integer_rounding(tmp_path):
+    settings = json.loads((EXAMPLES / "report.json").read_text())
+    settings["reliability"] = {"max_ci_width": 0.005}
+    config = tmp_path / "settings.json"
+    config.write_text(json.dumps(settings))
+    path = tmp_path / "strict-width"
+    assert call_custom(path, config=config) == 0
+    manifest = json.loads((path / "manifest.json").read_text())
+    assert manifest["release_rules"]["max_ci_width"] == 0.005
+    assert any("maximum untrimmed interval width is 0.5%" in note for note in manifest["report"]["analysis_notes"])
+    with (path / "estimates.csv").open(newline="") as stream:
+        assert "95% interval width exceeds 0.5 percentage points" in next(csv.DictReader(stream))["reasons"]
+
+
+def test_supplied_approved_weights_are_preserved_and_require_no_controls(tmp_path, capsys):
+    settings = json.loads((EXAMPLES / "report.json").read_text())
+    settings.pop("margins_source")
+    settings.pop("domains")
+    settings.update(weighting="supplied", weights_source="Approved survey weights")
+    config = tmp_path / "settings.json"
+    config.write_text(json.dumps(settings))
+    path = tmp_path / "supplied"
+    args = [
+        "run", "--input", str(EXAMPLES / "quarter.csv"), "--config", str(config), "--output", str(path),
+    ]
+    assert main(args) == 0
+    manifest = json.loads((path / "manifest.json").read_text())
+    assert manifest["calibration"] is None
+    assert manifest["analysis"]["weighting"] == "supplied"
+    assert manifest["analysis"]["chart_table"] is None
+    assert manifest["report"]["weights_source"] == "Approved survey weights"
+    assert "controls" not in manifest["inputs"]
+    assert "Supplied final weights." in capsys.readouterr().out
+
+    with (EXAMPLES / "quarter.csv").open(newline="") as stream:
+        valid = [row for row in csv.DictReader(stream) if row["outcome"] != ""]
+    base = sum(float(row["base_weight"]) for row in valid)
+    numerator = sum(float(row["base_weight"]) * float(row["outcome"]) for row in valid)
+    with (path / "estimates.csv").open(newline="") as stream:
+        row, = list(csv.DictReader(stream))
+    assert float(row["weighted_base"]) == pytest.approx(base)
+    assert float(row["estimate"]) == pytest.approx(numerator / base)
+    workbook = load_workbook(path / "crosstabs.xlsx", read_only=True)
+    assert "Calibration" not in workbook.sheetnames
+    workbook.close()
+
+    assert call_custom(tmp_path / "margins-conflict", config=config) == 2
+    assert "--margins is only used with raking" in capsys.readouterr().err
 
 
 def sync_artifact_hash(bundle, filename):

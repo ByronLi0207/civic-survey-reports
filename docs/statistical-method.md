@@ -71,6 +71,10 @@ and width thresholds are informed by the
 This workflow uses different variance diagnostics and confidence intervals
 from that standard.
 
+## Supplied final weights
+
+The supplied-weight mode keeps the final weights as given and applies the same stratified cluster Taylor variance to the weighted ratio. It treats those weights as fixed and does not estimate the effect of the original weighting or calibration procedure. The report labels the method and includes the supplied weight source.
+
 ## Complementary suppression
 
 Precision flags identify unsupported estimates. The default policy keeps published totals and overlapping cells available, so some flagged rates remain recoverable by differencing.
@@ -108,7 +112,8 @@ With the official Washington inputs already cached, the optional full-run
 reference checks the 2024 analysis against R survey without network access.
 
 ```sh
-uv run --locked python tests/reference/check_washington.py --cache .survey-cache
+uv run --offline --locked --python 3.13 python tests/reference/check_washington.py \
+  --cache .survey-cache --evidence output/washington-validation.json
 ```
 
 The R 4.5.2 and survey 4.5 check matched all 60 Washington cells on valid

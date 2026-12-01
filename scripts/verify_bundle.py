@@ -4,8 +4,9 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 from collections import Counter
-from math import isclose
+from math import isclose, isfinite
 from pathlib import Path
 
 from openpyxl import load_workbook
@@ -21,6 +22,11 @@ EXPECTED_ARTIFACTS = {"board-summary.pdf", "crosstabs.pdf", "crosstabs.xlsx", "e
 ESTIMATE_FIELDS = ("estimate", "standard_error", "margin_of_error", "lower", "upper")
 WORKBOOK_FIELDS = ("Estimate", "SE (pp)", "Margin of error (pp)", "CI lower", "CI upper")
 STATUS_LABEL = {"publishable": "Published", "unreliable": "Suppressed", "unavailable": "Unavailable"}
+CALIBRATION_HEADERS = ("Factor", "Level", "Before calibration", "Target", "After calibration", "Relative error")
+ADJUSTMENT_FIELDS = ("min", "p05", "median", "p95", "max")
+ADJUSTMENT_HEADERS = ("Minimum", "5th percentile", "Median", "95th percentile", "Maximum")
+WEIGHTING_LABEL = {"raking": "Raking", "supplied": "Supplied final weights"}
+DISCLOSURE_LABEL = {"precision": "Precision screening", "complementary": "Complementary suppression"}
 
 
 def compact(value: str) -> str:
@@ -37,7 +43,7 @@ def verify_csv(bundle: Path, manifest: dict) -> list[dict]:
     statuses = Counter(row["status"] for row in rows)
     if not rows or dict(statuses) != manifest["cell_counts"]:
         raise ValueError("Estimate CSV and manifest have inconsistent cell counts")
-    if manifest["format_version"] == 2:
+    if manifest["format_version"] >= 2:
         seen = set()
         for row in rows:
             factors, levels = json.loads(row["cell_id"])
@@ -61,12 +67,72 @@ def verify_csv(bundle: Path, manifest: dict) -> list[dict]:
     return rows
 
 
-def verify_workbook(bundle: Path, rows: list[dict], stable_ids: bool) -> list[str]:
+def _numeric_matches(actual, expected) -> bool:
+    return all(type(value) in (int, float) and isfinite(value) for value in (actual, expected)) and isclose(
+        actual, expected, rel_tol=1e-12,
+    )
+
+
+def verify_calibration(workbook, manifest: dict) -> None:
+    weighting = manifest["analysis"].get("weighting")
+    report = manifest["report"]
+    calibration = manifest.get("calibration")
+    if weighting not in WEIGHTING_LABEL or report.get("weighting") != weighting:
+        raise ValueError("Manifest and report weighting methods differ or are unsupported")
+    if weighting == "supplied":
+        if (
+            "Calibration" in workbook.sheetnames
+            or calibration is not None
+            or report.get("calibration")
+            or report.get("weight_adjustments")
+        ):
+            raise ValueError("Supplied final weights must not include a Calibration sheet or calibration values")
+        return
+
+    margins = report.get("calibration")
+    if "Calibration" not in workbook.sheetnames or not isinstance(margins, list) or not margins:
+        raise ValueError("Calibration sheet or manifest margins are missing")
+    if not isinstance(calibration, dict) or calibration.get("method") != "raking":
+        raise ValueError("Raking calibration metadata are missing or inconsistent")
+    sheet = workbook["Calibration"]
+    contents = list(sheet.iter_rows(min_row=4, max_col=6, values_only=True))
+    if sheet.max_column != 6 or len(contents) != len(margins) + 5 or contents[0] != CALIBRATION_HEADERS:
+        raise ValueError("Calibration sheet structure or row count differs from the manifest")
+    for actual, margin in zip(contents[1:], margins):
+        label = (margin["factor"].replace("_", " ").capitalize(), margin["level"])
+        values = (margin["before"], margin["target"], margin["after"], margin["relative_error"])
+        if (
+            actual[:2] != label
+            or not all(_numeric_matches(a, b) for a, b in zip(actual[2:], values))
+            or not _numeric_matches(margin.get("calibrated", margin["after"]), margin["after"])
+        ):
+            raise ValueError(f"Calibration sheet differs from the manifest for {label[0]} / {label[1]}")
+
+    blank, marker, headers, quantiles = contents[-4:]
+    if (
+        any(value is not None for value in blank)
+        or marker != ("Calibrated weight / starting weight", None, None, None, None, None)
+        or headers != (*ADJUSTMENT_HEADERS, None)
+        or quantiles[-1] is not None
+    ):
+        raise ValueError("Calibration sheet adjustment headings differ from the expected layout")
+    factors = calibration.get("adjustment_factors") or {}
+    report_factors = report.get("weight_adjustments") or {}
+    for key, actual in zip(ADJUSTMENT_FIELDS, quantiles):
+        expected = factors.get(key)
+        if not _numeric_matches(actual, expected) or not _numeric_matches(report_factors.get(key), expected):
+            raise ValueError(f"Calibration sheet adjustment {key} differs from the manifest")
+
+
+def verify_workbook(bundle: Path, rows: list[dict], manifest: dict) -> list[tuple[str, str]]:
+    stable_ids = manifest["format_version"] >= 2
     workbook = load_workbook(bundle / "crosstabs.xlsx", read_only=True)
     try:
         sheet = workbook["Crosstabs"].values
         headings = [next(sheet) for _ in range(4)][-1]
         workbook_rows = [dict(zip(headings, row)) for row in sheet]
+        if manifest["format_version"] >= 3:
+            verify_calibration(workbook, manifest)
     finally:
         workbook.close()
     if len(workbook_rows) != len(rows):
@@ -76,7 +142,7 @@ def verify_workbook(bundle: Path, rows: list[dict], stable_ids: bool) -> list[st
         if len(by_id) != len(rows) or set(by_id) != {row["cell_id"] for row in rows}:
             raise ValueError("Workbook and CSV cell identities differ")
         workbook_rows = [by_id[row["cell_id"]] for row in rows]
-    domains = []
+    display_labels = []
     for xlsx, csv_row in zip(workbook_rows, rows):
         if (
             (stable_ids and xlsx["Table ID"] != csv_row["table_id"])
@@ -98,17 +164,83 @@ def verify_workbook(bundle: Path, rows: list[dict], stable_ids: bool) -> list[st
         ):
             if not isclose(xlsx[xlsx_key], float(csv_row[csv_key]), rel_tol=1e-12, abs_tol=1e-12):
                 raise ValueError("Workbook and CSV design diagnostics differ")
-        domains.append(xlsx["Domain"])
-    return domains
+        display_labels.append((xlsx["Table"], xlsx["Domain"]))
+    return display_labels
 
 
-def verify_pdf_content(bundle: Path, rows: list[dict], domains: list[str], confidence_level: float) -> None:
+def verify_board_chart(
+    text: str, rows: list[dict], display_labels: list[tuple[str, str]], manifest: dict, group_count: str,
+) -> None:
+    from surveykit.reports import BOARD_CHART_LIMIT, board_chart_display_row, board_chart_heading
+
+    analysis = manifest["analysis"]
+    report = manifest["report"]
+    series = []
+    table_label = "Crosstabs"
+    chart = analysis["chart_table"]
+    if chart is None:
+        if len(rows) != 1 or report.get("chart_table_id") is not None:
+            raise ValueError("Board chart selection is missing from the manifest")
+    else:
+        if not isinstance(chart, list) or chart not in analysis["domains"]:
+            raise ValueError("Board chart table is outside the manifest's requested crosstabs")
+        selected_id = table_identity(chart)
+        if report.get("chart_table_id") != selected_id:
+            raise ValueError("Board chart table differs between manifest and report metadata")
+        for row, (table, domain) in zip(rows, display_labels):
+            if row["table_id"] == selected_id:
+                table_label = table
+                series.append({
+                    "domain": domain, "status": row["status"],
+                    **{key: float(row[key]) if row[key] else None for key in ("estimate", "lower", "upper")},
+                })
+        if not series:
+            raise ValueError("Board chart has no cells for the manifest's selected table")
+
+    confidence = report["confidence_level"]
+    if analysis.get("confidence_level") != confidence:
+        raise ValueError("Board chart confidence level differs between manifest and report metadata")
+    lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+    heading = " ".join(board_chart_heading(table_label).split())
+    subtitle = f"Weighted estimates with {confidence:.0%} confidence intervals"
+    try:
+        stop = next(i for i, heading in enumerate(lines[:-1]) if heading == group_count and lines[i + 1] == "Release policy")
+        start = next(i for i in range(stop - 1, 0, -1) if lines[i - 1:i + 1] == [heading, subtitle])
+    except StopIteration as exc:
+        raise ValueError("Board chart heading or footer differs from the manifest's selected table") from exc
+
+    actual = lines[start + 1:stop]
+    if series:
+        shown = series[:BOARD_CHART_LIMIT]
+        expected = [" ".join(part.split()) for row in shown for part in board_chart_display_row(row)]
+        if len(shown) < len(series):
+            expected.append(f"First {len(shown)} of {len(series)} rows shown. See the crosstabs for all groups.")
+        payload = " ".join(actual)
+        axis = payload.removesuffix(" " + " ".join(expected))
+        if axis == payload or any(not re.fullmatch(r"\d{1,3}(?:\.\d)?%", tick) for tick in axis.split()):
+            raise ValueError("Board chart labels, estimates or interval bounds differ from the CSV")
+    elif actual != ["This run contains an overall estimate only."]:
+        raise ValueError("Board chart includes unexpected subgroup results")
+
+    policy = analysis.get("disclosure")
+    weighting = analysis["weighting"]
+    if policy not in DISCLOSURE_LABEL or report.get("disclosure") != policy:
+        raise ValueError("Manifest and report release policies differ or are unsupported")
+    expected_footer = ["Release policy", DISCLOSURE_LABEL[policy], "Weighting method", WEIGHTING_LABEL[weighting]]
+    if lines[stop + 1:stop + 5] != expected_footer:
+        raise ValueError("Board weighting method or release policy differs from the manifest")
+
+
+def verify_pdf_content(
+    bundle: Path, rows: list[dict], display_labels: list[tuple[str, str]], manifest: dict,
+) -> None:
     board = PdfReader(bundle / "board-summary.pdf")
     if len(board.pages) != 1:
         raise ValueError("Board summary is not one page")
-    board_text = compact(board.pages[0].extract_text())
+    text = board.pages[0].extract_text()
+    board_text = compact(text)
     overall = rows[0]
-    confidence = f"{confidence_level:.0%}"
+    confidence = f"{manifest['report']['confidence_level']:.0%}"
     estimate, interval = "Withheld", "-"
     if overall["status"] == "publishable":
         estimate = f"{float(overall['estimate']):.1%}"
@@ -118,11 +250,13 @@ def verify_pdf_content(bundle: Path, rows: list[dict], domains: list[str], confi
     group_count = f"{withheld:,} of {len(rows) - 1:,} subgroup estimates withheld"
     if compact(headline) not in board_text or compact(group_count) not in board_text:
         raise ValueError("Board summary and CSV headline or subgroup counts differ")
+    if manifest["format_version"] >= 3:
+        verify_board_chart(text, rows, display_labels, manifest, group_count)
 
     crosstabs = PdfReader(bundle / "crosstabs.pdf")
     crosstabs_text = compact("".join(page.extract_text() for page in crosstabs.pages))
     cursor = 0
-    for row, domain in zip(rows, domains):
+    for row, (_, domain) in zip(rows, display_labels):
         released = row["status"] == "publishable"
         statistics = (
             f"{float(row['estimate']):.1%}",
@@ -176,7 +310,7 @@ def verify_handoff(path: Path, rows: list[dict]) -> None:
 
 def verify(bundle: Path, *, preview: Path | None = None, handoff: Path | None = None) -> None:
     manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
-    if manifest["format_version"] not in (1, 2):
+    if manifest["format_version"] not in (1, 2, 3):
         raise ValueError("Unsupported manifest format version")
     artifacts = manifest["artifacts"]
     if len(artifacts) != len(EXPECTED_ARTIFACTS) or {item["file"] for item in artifacts} != EXPECTED_ARTIFACTS:
@@ -186,8 +320,8 @@ def verify(bundle: Path, *, preview: Path | None = None, handoff: Path | None = 
         if len(content) != item["bytes"] or hashlib.sha256(content).hexdigest() != item["sha256"]:
             raise ValueError(f"Integrity check failed for {item['file']}")
     rows = verify_csv(bundle, manifest)
-    domains = verify_workbook(bundle, rows, manifest["format_version"] == 2)
-    verify_pdf_content(bundle, rows, domains, manifest["report"]["confidence_level"])
+    display_labels = verify_workbook(bundle, rows, manifest)
+    verify_pdf_content(bundle, rows, display_labels, manifest)
     if preview is not None:
         verify_preview(bundle / "board-summary.pdf", preview)
     if handoff is not None:

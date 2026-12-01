@@ -315,7 +315,9 @@ def _cell_estimate(
 
     valid_weights = weights[valid]
     total = float(valid_weights.sum())
-    effective_n = min(float(n), float(1 / np.sum((valid_weights / total) ** 2)))
+    # Scaling by the maximum avoids overflow and gives exact n for equal weights.
+    scaled = valid_weights / valid_weights.max()
+    effective_n = min(float(n), float(scaled.sum() ** 2 / np.dot(scaled, scaled)))
     df = design.domain_df(valid)
     events = int(np.count_nonzero(outcome[valid]))
     proportion = float(valid_weights[outcome[valid] == 1].sum() / total)
@@ -331,7 +333,9 @@ def _cell_estimate(
     reasons = []
     if n < rules.min_n:
         reasons.append(f"Unweighted sample size below {rules.min_n}")
-    if effective_n < rules.min_effective_n:
+    if effective_n < rules.min_effective_n and not isclose(
+        effective_n, rules.min_effective_n, rel_tol=8 * np.finfo(float).eps,
+    ):
         reasons.append(f"Kish effective sample size below {rules.min_effective_n:g}")
     if df < rules.min_degrees_of_freedom:
         reasons.append(f"Domain design degrees of freedom below {rules.min_degrees_of_freedom}")

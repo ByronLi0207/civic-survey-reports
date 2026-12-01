@@ -90,6 +90,24 @@ def test_small_cells_are_flagged_with_configurable_rules(sample):
     assert liberal.reasons == ()
 
 
+@pytest.mark.parametrize("weight", [100.7, 1.0, 1e-6])
+def test_equal_weights_at_the_effective_n_cutoff_publish(weight):
+    frame = pd.DataFrame({
+        "stratum": ["S"] * 30,
+        "psu": range(30),
+        "base_weight": [weight] * 30,
+        "outcome": [1] * 3 + [0] * 27,
+    })
+    row, = estimate_crosstabs(frame, domains=[])
+    assert row.effective_n == 30
+    assert row.status == "publishable"
+
+    frame.loc[0, "base_weight"] *= 1.05
+    unequal, = estimate_crosstabs(frame, domains=[])
+    assert unequal.effective_n < 30
+    assert any("Kish effective sample size below 30" in reason for reason in unequal.reasons)
+
+
 def test_raking_rejects_unsupported_levels(sample):
     sample = sample.loc[sample.sex == "Female"]
     with pytest.raises(ValueError, match="Male"):
