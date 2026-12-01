@@ -39,5 +39,8 @@ CDC publishes a 95% interval of 16.64%-17.82%. The package returns 16.63%-17.84%
 After downloading the two demo files, run the check with the cache path. It requires no network access.
 
 ```sh
-CIVIC_SURVEY_PUBLIC_CACHE=.survey-cache uv run pytest tests/test_sources.py -q
+CIVIC_SURVEY_PUBLIC_CACHE=.survey-cache uv run --offline --locked --python 3.13 pytest -q \
+  tests/test_sources.py::test_real_brfss_matches_cdc_published_prevalence
 ```
+
+The manually dispatched Washington job also checks all 60 analysis cells against R survey and retains the R and CDC results with tool versions and both input hashes. The committed evidence records a completed run. [Validation evidence](../deliverables/washington-validation.json)

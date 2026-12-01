@@ -1,8 +1,8 @@
 {
-  "format_version": 2,
+  "format_version": 3,
   "software": {
     "name": "civic-survey-reports",
-    "version": "0.2.0"
+    "version": "0.3.0"
   },
   "analysis": {
     "domains": [
@@ -27,6 +27,7 @@
     "chart_table": [
       "age_group"
     ],
+    "weighting": "raking",
     "disclosure": "precision",
     "confidence_level": 0.95
   },
@@ -35,6 +36,7 @@
     "population": "Washington residents age 18 and older (civilian calibration controls)",
     "period": "2024",
     "survey_source": "CDC Behavioral Risk Factor Surveillance System, 2024",
+    "weighting": "raking",
     "margins_source": "U.S. Census Bureau, Vintage 2024 civilian population estimates",
     "analysis_notes": [
       "The survey covers noninstitutionalized adults. The civilian population controls can include institutional residents.",
@@ -47,7 +49,6 @@
     "board_note": "The interviews cover noninstitutionalized adults. The Census civilian controls can include adults in institutions. Intervals show sampling uncertainty. Use the crosstabs to check subgroup coverage and the reasons for withholding estimates.",
     "chart_table_id": "[\"age_group\"]",
     "disclosure": "precision",
-    "confidence_level": 0.95,
     "calibration": [
       {
         "factor": "age_group",
@@ -110,7 +111,8 @@
       "median": 0.8726542491325667,
       "p95": 1.6600454166220866,
       "max": 1.6600454166220873
-    }
+    },
+    "confidence_level": 0.95
   },
   "inputs": {
     "year": 2024,
@@ -171,23 +173,23 @@
   "artifacts": [
     {
       "file": "board-summary.pdf",
-      "bytes": 3645,
-      "sha256": "a1446f6b7e4adabdf8ad14193d479ad84333544c06d7ec0c548fa7b3e401523b"
+      "bytes": 45589,
+      "sha256": "00f9b817fed4ba3e1d2ac25f999d1f62093ffed3834c1c0becfe959c2c3b4f59"
     },
     {
       "file": "crosstabs.pdf",
-      "bytes": 19354,
-      "sha256": "88b1d065f1c2cbb4f4d829dd9ebcd0d9da0e4835c7863ef10e919a9a46a38765"
+      "bytes": 61608,
+      "sha256": "727308ec80297200ba8e98dae517c27bae3833979da4f294215bde7a543f10dc"
     },
     {
       "file": "crosstabs.xlsx",
-      "bytes": 19506,
-      "sha256": "cf26fda9a6527bfa54c6439254b8c1ddd976b1a7eb1a436d5f1b61a08642f145"
+      "bytes": 19537,
+      "sha256": "690aa8b2cf98b881afb035b0efa5a3d523153f3893e721d46afc2fd6612e6de2"
     },
     {
       "file": "estimates.csv",
-      "bytes": 19143,
-      "sha256": "f12fc7d3924e90290b55a0d883f193d784f7e020bf84cf5bb3569407458eb9b1"
+      "bytes": 19133,
+      "sha256": "679d56cb546ba268e400169f05b1e27eafa43796078d9eb1da2af51fbf809d1e"
     }
   ]
 }
