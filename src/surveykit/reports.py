@@ -25,6 +25,8 @@ from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 from reportlab.platypus import KeepTogether, LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
+from .statistics import OVERALL_CELL_ID, OVERALL_TABLE_ID, cell_identity, table_identity
+
 
 NAVY = "142B40"
 INK = "23384B"
@@ -41,6 +43,7 @@ STATUS = {"publishable": "Published", "unreliable": "Suppressed", "unavailable":
 XLSX_HEADERS = (
     "Table", "Domain", "Estimate", "CI lower", "CI upper", "Margin of error (pp)", "SE (pp)",
     "Valid n", "Missing n", "Effective n", "Weighted base", "Design df", "Status", "Reason",
+    "Table ID", "Cell ID",
 )
 XLSX_WIDTHS = (24, 38, 13, 13, 13, 22, 11, 12, 12, 13, 17, 12, 16, 57)
 
@@ -52,6 +55,7 @@ def write_reports(rows, metadata: Mapping, output_dir: str | Path) -> dict[str, 
     Estimates and interval endpoints are proportions. Calibration rows can be
     included in ``metadata`` with keys ``factor``, ``level``, ``target``, ``before``,
     ``calibrated`` (or ``after``), and ``relative_error`` (a proportion).
+    Previously serialized rows without IDs are accepted using their display labels.
     """
     if hasattr(rows, "to_dict"):
         rows = rows.to_dict("records")
@@ -61,7 +65,19 @@ def write_reports(rows, metadata: Mapping, output_dir: str | Path) -> dict[str, 
     for row in data:
         if row["status"] not in STATUS:
             raise ValueError(f"Unknown estimate status {row['status']!r}.")
+        if "table_id" not in row and "cell_id" not in row:
+            if row["table"] == "Overall":
+                row["table_id"] = OVERALL_TABLE_ID
+                row["cell_id"] = OVERALL_CELL_ID
+            else:
+                factors = (row["table"],)
+                row["table_id"] = table_identity(factors)
+                row["cell_id"] = cell_identity(factors, (row["domain"],))
+        if not all(isinstance(row.get(key), str) and row[key] for key in ("table_id", "cell_id")):
+            raise ValueError("Estimate rows must supply both a table_id and a cell_id.")
 
+    groups = _groups(data)
+    chart_id = _chart_identity(groups, metadata)
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
     paths = {
@@ -69,9 +85,9 @@ def write_reports(rows, metadata: Mapping, output_dir: str | Path) -> dict[str, 
         "crosstabs_xlsx": directory / "crosstabs.xlsx",
         "board_summary_pdf": directory / "board-summary.pdf",
     }
-    _write_crosstabs(data, metadata, paths["crosstabs_pdf"])
+    _write_crosstabs(groups, metadata, paths["crosstabs_pdf"])
     _write_workbook(data, metadata, paths["crosstabs_xlsx"])
-    _write_board(data, metadata, paths["board_summary_pdf"])
+    _write_board(groups, chart_id, metadata, paths["board_summary_pdf"])
     return paths
 
 
@@ -189,17 +205,17 @@ def _sheet_heading(sheet, title: str, subtitle: str, widths: tuple[int, ...]):
         sheet.column_dimensions[get_column_letter(column)].width = width
 
 
-def _sheet_header(sheet, headings: Iterable[str]):
+def _sheet_header(sheet, headings: Iterable[str], *, row_number: int = 4):
     for column, value in enumerate(headings, 1):
-        cell = _store_cell(sheet, 4, column, value)
+        cell = _store_cell(sheet, row_number, column, value)
         cell.font = Font(name="Calibri", color="FFFFFF", bold=True, size=11)
         cell.fill = _fill(TEAL)
         cell.alignment = Alignment(vertical="center", wrap_text=True)
-    sheet.row_dimensions[4].height = 25
+    sheet.row_dimensions[row_number].height = 25
 
 
-def _sheet_rows(sheet, data: Iterable[tuple], formats: Mapping, wrap: set[int]):
-    for row_number, values in enumerate(data, 5):
+def _sheet_rows(sheet, data: Iterable[tuple], formats: Mapping, wrap: set[int], *, start_row: int = 5):
+    for row_number, values in enumerate(data, start_row):
         for column, value in enumerate(values, 1):
             cell = _store_cell(sheet, row_number, column, value)
             cell.font = Font(name="Calibri", size=11, color=INK)
@@ -237,7 +253,7 @@ def _write_workbook(rows: list[dict], metadata: Mapping, path: Path):
                 _published(row, "upper"), _points(row, "margin_of_error"), _points(row, "standard_error"),
                 _number(row.get("n")), _number(row.get("n_missing")), _number(row.get("effective_n")),
                 _number(row.get("weighted_base")), _number(row.get("degrees_of_freedom")),
-                STATUS[row["status"]], _reason(row),
+                STATUS[row["status"]], _reason(row), row["table_id"], row["cell_id"],
             )
             for row in rows
         ),
@@ -254,9 +270,11 @@ def _write_workbook(rows: list[dict], metadata: Mapping, path: Path):
                 cell.font = Font(name="Calibri", size=11, color=OCHRE, bold=column == 13)
         text_width = max(len(str(row["domain"])) / 35, len(_reason(row)) / 53)
         tab.row_dimensions[row_number].height = min(400, max(19, 15 * ceil(text_width) + 4))
-    table = ExcelTable(displayName="CrosstabEstimates", ref=f"A4:N{tab.max_row}")
+    table = ExcelTable(displayName="CrosstabEstimates", ref=f"A4:P{tab.max_row}")
     table.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2", showRowStripes=False)
     tab.add_table(table)
+    tab.column_dimensions["O"].hidden = True
+    tab.column_dimensions["P"].hidden = True
     tab.freeze_panes = "C5"
 
     calibration = list(_calibration(metadata))
@@ -267,6 +285,18 @@ def _write_workbook(rows: list[dict], metadata: Mapping, path: Path):
         _sheet_rows(tab, calibration, {3: "#,##0.0", 4: "#,##0.0", 5: "#,##0.0", 6: "0.00E+00"}, {1, 2})
         tab.auto_filter.ref = f"A4:F{tab.max_row}"
         tab.freeze_panes = "C5"
+        adjustments = metadata.get("weight_adjustments")
+        if adjustments:
+            marker = tab.max_row + 2
+            tab.merge_cells(start_row=marker, start_column=1, end_row=marker, end_column=6)
+            cell = _store_cell(tab, marker, 1, "Calibrated weight / starting weight")
+            cell.font = Font(name="Calibri", color=NAVY, bold=True, size=12)
+            _sheet_header(
+                tab, ("Minimum", "5th percentile", "Median", "95th percentile", "Maximum"),
+                row_number=marker + 1,
+            )
+            values = tuple(_number(adjustments.get(key)) for key in ("min", "p05", "median", "p95", "max"))
+            _sheet_rows(tab, [values], dict.fromkeys(range(1, 6), "0.000"), set(), start_row=marker + 2)
 
     tab = workbook.create_sheet("Notes")
     _sheet_heading(tab, "Methods and sources", subtitle, (24, 104))
@@ -329,12 +359,46 @@ def _report_table(
 
 def _groups(rows: list[dict]) -> dict[str, list[dict]]:
     groups = {}
+    seen = set()
     for row in rows:
-        groups.setdefault(row["table"], []).append(row)
+        if row["cell_id"] in seen:
+            raise ValueError(f"Duplicate estimate cell_id {row['cell_id']!r}.")
+        seen.add(row["cell_id"])
+        groups.setdefault(row["table_id"], []).append(row)
     return groups
 
 
-def _write_crosstabs(rows: list[dict], metadata: Mapping, path: Path):
+def _chart_identity(groups: dict[str, list[dict]], metadata: Mapping) -> str | None:
+    explicit = metadata.get("chart_table_id")
+    if explicit is not None:
+        if not isinstance(explicit, str) or explicit == OVERALL_TABLE_ID or explicit not in groups:
+            raise ValueError("chart_table_id must identify a reported subgroup table.")
+        return explicit
+    subgroup_ids = [key for key in groups if key != OVERALL_TABLE_ID]
+    age_id = table_identity(("age_group",))
+    if "chart_table" not in metadata and age_id in subgroup_ids:
+        return age_id
+    label = metadata.get("chart_table", "Age group")
+    return next((key for key in subgroup_ids if groups[key][0]["table"] == label), None) or next(
+        iter(subgroup_ids), None,
+    )
+
+
+def crosstab_display_row(row: Mapping) -> tuple[str, ...]:
+    """Return the ordered visible cells of one PDF crosstab row."""
+    reason = _reason(row)
+    status = STATUS[row["status"]]
+    return (
+        row["domain"], _format(row.get("n"), ",.0f"), _format(row.get("n_missing"), ",.0f"),
+        _format(row.get("effective_n"), ",.1f"), _format(_published(row, "estimate"), ".1%"),
+        _format(_points(row, "margin_of_error"), ".1f", " pp"),
+        _format(_points(row, "standard_error"), ".1f", " pp"),
+        _format(_published(row, "lower"), ".1%"), _format(_published(row, "upper"), ".1%"),
+        f"{status}. {reason}" if reason else status,
+    )
+
+
+def _write_crosstabs(groups: dict[str, list[dict]], metadata: Mapping, path: Path):
     width, height = landscape(letter)
     confidence = _confidence(metadata)
     pdf = SimpleDocTemplate(
@@ -354,7 +418,6 @@ def _write_crosstabs(rows: list[dict], metadata: Mapping, path: Path):
         _text(page, width - 46, 21, str(document.page), 8, SLATE, align="right")
         page.restoreState()
 
-    groups = _groups(rows)
     flowables = [
         _paragraph(
             f"Weighted shares with {confidence} confidence intervals. "
@@ -367,21 +430,10 @@ def _write_crosstabs(rows: list[dict], metadata: Mapping, path: Path):
         "Domain", "Valid n", "Missing n", "Kish n", "Estimate", "Margin of error", "SE", "CI lower", "CI upper",
         "Status and reason",
     )
-    for name, group in groups.items():
-        table_rows = []
-        for row in group:
-            reason = _reason(row)
-            status = STATUS[row["status"]]
-            table_rows.append((
-                row["domain"], _format(row.get("n"), ",.0f"), _format(row.get("n_missing"), ",.0f"),
-                _format(row.get("effective_n"), ",.1f"), _format(_published(row, "estimate"), ".1%"),
-                _format(_points(row, "margin_of_error"), ".1f", " pp"),
-                _format(_points(row, "standard_error"), ".1f", " pp"),
-                _format(_published(row, "lower"), ".1%"), _format(_published(row, "upper"), ".1%"),
-                f"{status}. {reason}" if reason else status,
-            ))
+    for group in groups.values():
         flowables.append(_report_table(
-            name, headings, table_rows, (174, 40, 43, 45, 50, 57, 40, 47, 47, 165),
+            group[0]["table"], headings, [crosstab_display_row(row) for row in group],
+            (174, 40, 43, 45, 50, 57, 40, 47, 47, 165),
             numeric_columns=set(range(1, 9)), flags=True,
         ))
         flowables.append(Spacer(1, 10))
@@ -519,7 +571,7 @@ def _plot_domains(page, table: str, rows: list[dict], confidence: str):
         _text(page, 66, 187, f"First {len(plotted)} of {len(rows)} rows shown. See the crosstabs for all groups.", 8, SLATE)
 
 
-def _write_board(rows: list[dict], metadata: Mapping, path: Path):
+def _write_board(groups: dict[str, list[dict]], chart_id: str | None, metadata: Mapping, path: Path):
     width, height = letter
     page = canvas.Canvas(str(path), pagesize=letter, invariant=1, pageCompression=1)
     page.setTitle(f"Board brief - {_title(metadata)}")
@@ -532,18 +584,16 @@ def _write_board(rows: list[dict], metadata: Mapping, path: Path):
     _draw_para(page, _title(metadata), 48, 733, 516, 30, "FFFFFF", bold=True, max_height=95)
     _text(page, 48, 631, _fit(_scope(metadata), 516, 11), 11, "B6D9D4")
 
-    groups = _groups(rows)
-    overall = next(iter(groups.get("Overall", [])), None)
+    overall = next(iter(groups.get(OVERALL_TABLE_ID, [])), None)
     if overall:
         _headline(page, overall, _confidence(metadata))
     else:
         _text(page, 48, 554, "No overall estimate was supplied for this report.", 12, SLATE)
-    chart_group = str(metadata.get("chart_table", "Age group"))
-    if chart_group not in groups:
-        chart_group = next((name for name in groups if name != "Overall"), "Crosstabs")
-    _plot_domains(page, chart_group, groups.get(chart_group, []), _confidence(metadata))
+    chart_rows = groups[chart_id] if chart_id is not None else []
+    chart_title = chart_rows[0]["table"] if chart_rows else "Crosstabs"
+    _plot_domains(page, chart_title, chart_rows, _confidence(metadata))
 
-    domain_rows = [row for row in rows if row["table"] != "Overall"]
+    domain_rows = [row for key, group in groups.items() if key != OVERALL_TABLE_ID for row in group]
     withheld = sum(row["status"] != "publishable" for row in domain_rows)
     _text(page, 48, 146, f"{withheld:,} of {len(domain_rows):,} subgroup estimates withheld", 12, NAVY, bold=True)
     note = metadata.get("board_note") or (

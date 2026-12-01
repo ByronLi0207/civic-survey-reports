@@ -71,6 +71,14 @@ and width thresholds are informed by the
 This workflow uses different variance diagnostics and confidence intervals
 from that standard.
 
+## Complementary suppression
+
+Precision flags identify unsupported estimates. The default policy keeps published totals and overlapping cells available, so some flagged rates remain recoverable by differencing.
+
+The optional complementary policy works with a weighted numerator for each report cell. A published rate and its weighted denominator expose their product. Each cell numerator is the sum of weighted outcomes for its valid respondents, so overlapping cells define linear equations in those weighted outcomes. The check builds exact overlap counts for the cell membership vectors. It accepts release cells greedily in report order and withholds a candidate when adding its equation would determine a primary suppressed numerator. All aggregate formats use the same resulting release decisions.
+
+The order determines which cells take priority. The check covers exact linear recovery from rates and bases in one bundle. Review linked releases, side information, outcome bounds and what uncertainty statistics reveal separately when working with confidential data. [Statistics Canada guidance on tabular disclosure](https://www150.statcan.gc.ca/n1/pub/12-539-x/steps-etapes/4058325-eng.htm)
+
 ## Independent reference
 
 The regression tests compare against R 4.5.2 with survey 4.5. They check

@@ -1,5 +1,35 @@
 {
-  "format_version": 1,
+  "format_version": 2,
+  "software": {
+    "name": "civic-survey-reports",
+    "version": "0.2.0"
+  },
+  "analysis": {
+    "domains": [
+      [
+        "age_group"
+      ],
+      [
+        "sex"
+      ],
+      [
+        "age_group",
+        "sex"
+      ],
+      [
+        "race_ethnicity"
+      ],
+      [
+        "age_group",
+        "race_ethnicity"
+      ]
+    ],
+    "chart_table": [
+      "age_group"
+    ],
+    "disclosure": "precision",
+    "confidence_level": 0.95
+  },
   "report": {
     "title": "Fair or poor self-rated health",
     "population": "Washington residents age 18 and older (civilian calibration controls)",
@@ -11,9 +41,12 @@
       "The demo rakes the CDC pre-raking design weights to age and sex. CDC uses additional controls for its published weights.",
       "Race and ethnicity are reporting domains. They are excluded from the calibration controls.",
       "Singleton PSU policy is average. The input design has 3 singleton strata.",
-      "Publication requires at least 30 responses, 30 effective responses and 8 domain design degrees of freedom. The maximum untrimmed interval width is 30%."
+      "Publication requires at least 30 responses, 30 effective responses and 8 domain design degrees of freedom. The maximum untrimmed interval width is 30%.",
+      "Precision flags screen statistical reliability. Overlapping published cells can reveal some withheld estimates by differencing."
     ],
     "board_note": "The interviews cover noninstitutionalized adults. The Census civilian controls can include adults in institutions. Intervals show sampling uncertainty. Use the crosstabs to check subgroup coverage and the reasons for withholding estimates.",
+    "chart_table_id": "[\"age_group\"]",
+    "disclosure": "precision",
     "confidence_level": 0.95,
     "calibration": [
       {
@@ -70,7 +103,14 @@
         "relative_error": 3.414185010165211e-14,
         "calibrated": 3136974.000000107
       }
-    ]
+    ],
+    "weight_adjustments": {
+      "min": 0.6518984983248988,
+      "p05": 0.651898498324899,
+      "median": 0.8726542491325667,
+      "p95": 1.6600454166220866,
+      "max": 1.6600454166220873
+    }
   },
   "inputs": {
     "year": 2024,
@@ -105,8 +145,18 @@
     "lonely_psu": "average"
   },
   "calibration": {
+    "method": "raking",
+    "tolerance": 1e-09,
+    "max_iterations": 1000,
     "iterations": 4,
-    "max_relative_error": 1.3347355022476844e-11
+    "max_relative_error": 1.3347355022476844e-11,
+    "adjustment_factors": {
+      "min": 0.6518984983248988,
+      "p05": 0.651898498324899,
+      "median": 0.8726542491325667,
+      "p95": 1.6600454166220866,
+      "max": 1.6600454166220873
+    }
   },
   "release_rules": {
     "min_n": 30,
@@ -126,18 +176,18 @@
     },
     {
       "file": "crosstabs.pdf",
-      "bytes": 19219,
-      "sha256": "75526acbc9b1bbe4eba1ca9a9d3bfcc2b8fd308d9b25f06d8a2886c0c5efeb7b"
+      "bytes": 19354,
+      "sha256": "88b1d065f1c2cbb4f4d829dd9ebcd0d9da0e4835c7863ef10e919a9a46a38765"
     },
     {
       "file": "crosstabs.xlsx",
-      "bytes": 18244,
-      "sha256": "2aca3c304d555839dea4838687460a90ca5ad5bad91048398a9d38f4f4299809"
+      "bytes": 19506,
+      "sha256": "cf26fda9a6527bfa54c6439254b8c1ddd976b1a7eb1a436d5f1b61a08642f145"
     },
     {
       "file": "estimates.csv",
-      "bytes": 13120,
-      "sha256": "007e5515497a914a42bb972e371955d454961d2c2b84265efd02930d326f4606"
+      "bytes": 19143,
+      "sha256": "f12fc7d3924e90290b55a0d883f193d784f7e020bf84cf5bb3569407458eb9b1"
     }
   ]
 }

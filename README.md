@@ -2,9 +2,25 @@
 
 Calibrate respondent-level survey weights to population totals and generate design-based crosstabs in PDF and Excel, with a one-page brief for the board.
 
-[![Board brief from the real Washington case study showing the statewide estimate and age-group confidence intervals](deliverables/demo/board-preview.png)](deliverables/demo/board-summary.pdf)
+## Quick start
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run from the repository root. The included synthetic survey runs without agency downloads and uses the checked-in dependency lock with Python 3.13.
+
+```bash
+uv run --locked --python 3.13 civic-survey run \
+  --input examples/quarter.csv --margins examples/margins.csv \
+  --config examples/report.json --output output/quarter
+```
+
+```text
+Processed 96 respondents. Released 6/11 cells. Calibration residual 3.52e-10.
+```
+
+Replace the three example inputs with your survey export, control totals and report settings to run your next wave. Keep records with a missing outcome in the input. The [analyst runbook](deliverables/runbook.md) specifies the formats and quarterly checks.
 
 ## Washington case study
+
+[![Board brief from the real Washington case study showing the statewide estimate and age-group confidence intervals](deliverables/demo/board-preview.png)](deliverables/demo/board-summary.pdf)
 
 In the 2024 Behavioral Risk Factor Surveillance System (BRFSS) noninstitutionalized adult telephone survey, an estimated **16.1%** of Washington adults reported fair or poor health after calibration to Census age and sex controls. The 95% confidence interval was **15.6%–16.6%**. The pipeline started with 25,800 respondents, retained 25,743 valid health responses, and withheld 5 of 60 table cells under its documented publication rules. The Census civilian controls can include adults in institutions. CDC's published series uses additional calibration controls and a different weighting specification. [Data sources and survey coverage](docs/data-sources.md)
 
@@ -19,7 +35,7 @@ In the 2024 Behavioral Risk Factor Surveillance System (BRFSS) noninstitutionali
 
 ## Run the public case study
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run from the repository root. The command uses Python 3.13 and the checked-in dependency lock. A first run downloads about 54 MB from CDC and the U.S. Census Bureau and writes the bundle to `output/demo/`.
+The first run downloads about 54 MB from CDC and the U.S. Census Bureau and writes the bundle to `output/demo/`.
 
 ```bash
 uv run --locked --python 3.13 civic-survey demo
@@ -33,21 +49,11 @@ uv run --offline --locked --python 3.13 civic-survey demo --offline --output out
 
 The workflow runs on CPU and needs no account or API key. It validates both input hashes and streams the BRFSS archive without unpacking the national file. The raw survey inputs are retrieved from the agencies. See attribution, reuse guidance and the field map in [Data sources](docs/data-sources.md).
 
-## Run a custom survey wave
-
-```bash
-uv run --locked --python 3.13 civic-survey run \
-  --input examples/quarter.csv --margins examples/margins.csv \
-  --config examples/report.json --output output/quarter
-```
-
-Replace the three synthetic example inputs with your survey export, control totals and report settings. Keep the survey records with a missing outcome in the input so they still inform calibration and preserve the design. The [analyst runbook](deliverables/runbook.md) specifies the file formats, configuration and quarterly checks.
-
 ## Methods and scope
 
-- Iterative proportional fitting aligns the weights to positive categorical population margins. The workbook shows the starting, target and achieved totals for each level.
+- Iterative proportional fitting aligns the weights to positive categorical population margins. The workbook shows the starting, target and achieved totals for each level and summarizes individual weight adjustments.
 - Calibrated weighted proportions use a binary outcome. Variance uses Taylor linearization for a stratified, clustered design and projects the ratio score on the calibration controls. Reported intervals are pointwise 95% t-Wald intervals. A domain's variance calculation retains the full design.
-- Unreliable or unavailable cells carry explicit reasons. The aggregate outputs withhold their rate, standard error, margin of error and confidence limits. Effective sample size is Kish's weight-based diagnostic. Publication thresholds are configurable and cover precision and sample support. A separate disclosure policy may be required for confidential inputs.
+- Precision flags screen unreliable or unavailable estimates and explain withheld cells. Overlapping table cells can reveal withheld rates under the default policy. The optional `"disclosure": "complementary"` setting checks exact linear recovery from weighted rates and bases and withholds additional cells. Confidential releases require a separate assessment of side information, linked releases and nonlinear inference. [Runbook disclosure guidance](deliverables/runbook.md#precision-and-disclosure)
 - The variance model assumes first-stage sampling with replacement. It treats controls as fixed and reports sampling uncertainty. For finite population corrections, replicate weights or other outcome types, use an appropriate design workflow such as [R survey](https://cran.r-project.org/package=survey).
 - Weighting adjusts observed composition on the supplied margins. Coverage differences, item nonresponse and other sources of bias require separate assessment. Confidence intervals in this report describe individual estimates. Formal subgroup comparisons need a separate contrast.
 
@@ -57,7 +63,8 @@ The [statistical method and validation](docs/statistical-method.md) describe the
 
 ```bash
 uv run --locked --python 3.13 pytest -q
-uv run --locked --python 3.13 python scripts/verify_bundle.py deliverables/demo
+uv run --locked --python 3.13 python scripts/verify_bundle.py deliverables/demo \
+  --preview deliverables/demo/board-preview.png --handoff deliverables/executive-summary.pdf
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the Linux CI check and the optional R reference regeneration. Cite the software using [CITATION.cff](CITATION.cff). Cite CDC BRFSS and the Census Vintage 2024 Population Estimates when using the Washington case study. Agency data use and links do not imply endorsement by CDC, HHS or the U.S. Government. [CDC agency materials policy](https://www.cdc.gov/other/agencymaterials.html)

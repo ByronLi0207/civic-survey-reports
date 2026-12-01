@@ -122,3 +122,44 @@ def test_overall_label_applies_to_all_eligible_ages(sample):
     result, = estimate_crosstabs(sample, domains=())
     assert result.table == "Overall"
     assert result.domain == "All respondents"
+    assert result.table_id == "[]"
+    assert result.cell_id == "[[],[]]"
+
+
+def test_stable_table_ids_keep_colliding_names_separate(sample):
+    sample["overall"] = sample["sex"]
+    sample["a_b"] = sample["age_group"]
+    sample["a b"] = sample["age_group"]
+    rows = estimate_crosstabs(sample, domains=["overall", "a_b", "a b"])
+
+    assert {row.table_id for row in rows} == {"[]", '["overall"]', '["a_b"]', '["a b"]'}
+    assert len({row.table for row in rows}) == 4
+    assert len({row.cell_id for row in rows}) == len(rows)
+    assert next(row for row in rows if row.domain == "Female").cell_id == '[["overall"],["Female"]]'
+
+
+def test_cross_labels_that_contain_the_separator_remain_distinct(sample):
+    sample["first"] = sample["age_group"].map({"Older": "A", "Young": "A / B"})
+    sample["second"] = sample["sex"].map({"Male": "B / C", "Female": "C"})
+    rows = estimate_crosstabs(sample, domains=[("first", "second")])
+
+    assert len(rows) == len({row.domain for row in rows}) == 5
+    assert len(rows) == len({row.cell_id for row in rows})
+
+
+def test_large_custom_cross_is_rejected_before_calculating_cells(sample):
+    sample["detail_a"] = [f"A{i}" for i in range(len(sample))]
+    sample["detail_b"] = [f"B{i}" for i in range(len(sample))]
+    with pytest.raises(ValueError, match="cells.*reduce|cells.*fewer"):
+        estimate_crosstabs(sample, domains=[("detail_a", "detail_b")])
+
+
+def test_high_dimensional_calibration_is_rejected_before_svd(sample):
+    controls = {}
+    sample["weight"] = sample["base_weight"]
+    for index in range(13):
+        name = f"control_{index}"
+        sample[name] = [f"L{i}" for i in range(len(sample))]
+        controls[name] = {label: 10 for label in sample[name]}
+    with pytest.raises(ValueError, match="calibration.*columns.*fewer"):
+        estimate_crosstabs(sample, domains=[], margins=controls)
