@@ -5,6 +5,7 @@ folder <- commandArgs(trailingOnly = TRUE)[1]
 data <- read.csv(file.path(folder, "respondents.csv"), colClasses = c(stratum = "character", psu = "character"))
 controls <- read.csv(file.path(folder, "controls.csv"))
 python <- read.csv(file.path(folder, "python-estimates.csv"))
+stopifnot(nrow(python) == 60L, !anyDuplicated(python$cell_id))
 
 base <- svydesign(ids = ~psu, strata = ~stratum, weights = ~base_weight, nest = TRUE, data = data)
 age <- subset(controls, factor == "age_group")
@@ -51,5 +52,15 @@ differences <- c(
   max_se_absolute_difference = max(abs(python$standard_error - reference[, "se"]))
 )
 print(differences, digits = 12)
-stopifnot(all(differences < 1e-9))
-cat("R survey", as.character(packageVersion("survey")), "matched", nrow(python), "Washington cells\n")
+tolerance <- 1e-9
+stopifnot(all(differences < tolerance))
+survey_version <- as.character(packageVersion("survey"))
+evidence <- data.frame(
+  r_version = as.character(getRversion()),
+  survey_version = survey_version,
+  cell_count = nrow(python),
+  tolerance = tolerance,
+  as.list(differences)
+)
+write.csv(evidence, file.path(folder, "r-reference.csv"), row.names = FALSE)
+cat("R survey", survey_version, "matched", nrow(python), "Washington cells\n")

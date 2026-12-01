@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+- Made Kish effective sample size stable at the release cutoff, including 30 equal weights. Preserved fractional interval-width thresholds in report notes.
+- Added a supplied-final-weights mode that preserves approved weights and documents the fixed-weight design variance.
+- Embedded licensed Unicode fonts for supported labels and put the weighting method, release policy and readable interval endpoints on the board brief.
+- Verified selected board chart rows against the run manifest and CSV. Verified workbook calibration totals and adjustment quantiles against the manifest.
+- Added the full R survey comparison to the manually dispatched Washington workflow, with versioned R and CDC evidence and input hashes.
+- Documented sizing limits, both weighting modes, complementary suppression and the exact regeneration commands.
+
 ## 0.2.0
 
 - Added an opt-in complementary suppression policy for exact linear recovery across a single bundle. Clarified what the default precision policy covers.

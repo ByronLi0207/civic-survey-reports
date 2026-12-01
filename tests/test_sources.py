@@ -90,17 +90,10 @@ def test_offline_mode_rejects_corrupted_archive(tmp_path):
 
 
 def test_real_brfss_matches_cdc_published_prevalence():
-    from surveykit.statistics import estimate_crosstabs
+    from reference.check_washington import check_cdc_benchmark
 
     cache = os.environ.get("CIVIC_SURVEY_PUBLIC_CACHE")
     if cache is None:
         pytest.skip("set CIVIC_SURVEY_PUBLIC_CACHE to check the pinned public-data release")
     rows, _, _ = load_demo(Path(cache), offline=True)
-    rows["weight"] = rows["official_weight"]
-    estimate, = estimate_crosstabs(rows, domains=(), lonely_psu="average")
-
-    # CDC dttw-5yxu, Washington, 2024, Overall, _RFHLTH.
-    assert int(rows["outcome"].eq(1).sum()) == 4_479
-    assert int(rows["outcome"].eq(0).sum()) == 21_264
-    assert estimate.n == 25_743
-    assert round(100 * estimate.estimate, 2) == 17.23
+    check_cdc_benchmark(rows)
