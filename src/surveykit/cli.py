@@ -23,9 +23,10 @@ from .statistics import ReliabilityRules, estimate_crosstabs, rake, table_identi
 
 
 DESIGN_FIELDS = {"stratum", "psu", "base_weight", "outcome", "weight"}
-DISPLAY_FIELDS = ("title", "population", "period", "survey_source", "margins_source")
+DISPLAY_FIELDS = ("title", "population", "period", "survey_source")
 SETTING_FIELDS = set(DISPLAY_FIELDS) | {
     "domains", "lonely_psu", "reliability", "analysis_notes", "board_note", "chart_table", "disclosure",
+    "weighting", "margins_source", "weights_source",
 }
 CALIBRATION_OPTIONS = {"tolerance": 1e-9, "max_iterations": 1000}
 PUBLIC_STATISTICS = {
@@ -97,18 +98,39 @@ def _domain(entry) -> tuple[str, ...]:
     return tuple(names)
 
 
-def parse_settings(raw: dict, margins: dict) -> tuple[dict, tuple, str, ReliabilityRules]:
+def _weighting(raw: dict) -> str:
     if not isinstance(raw, dict):
         raise ValueError("report settings must be a JSON object")
+    mode = raw.get("weighting", "raking")
+    if mode not in ("raking", "supplied"):
+        raise ValueError("weighting must be raking or supplied")
+    return mode
+
+
+def _display_value(raw: dict, name: str, default: str | None = None) -> str:
+    value = raw.get(name, default)
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > 160:
+        raise ValueError(f"report setting {name} must be text of 1 to 160 characters")
+    return value.strip()
+
+
+def parse_settings(raw: dict, margins: dict | None) -> tuple[dict, tuple, str, ReliabilityRules]:
+    weighting = _weighting(raw)
     unknown = set(raw) - SETTING_FIELDS
     if unknown:
         raise ValueError(f"unsupported report settings: {', '.join(sorted(unknown))}")
-    metadata = {}
-    for name in DISPLAY_FIELDS:
-        value = raw.get(name)
-        if not isinstance(value, str) or not value.strip() or len(value.strip()) > 160:
-            raise ValueError(f"report setting {name} must be text of 1 to 160 characters")
-        metadata[name] = value.strip()
+    metadata = {name: _display_value(raw, name) for name in DISPLAY_FIELDS}
+    metadata["weighting"] = weighting
+    if weighting == "raking":
+        if not margins:
+            raise ValueError("raking requires population margins")
+        metadata["margins_source"] = _display_value(raw, "margins_source")
+        if "weights_source" in raw:
+            metadata["weights_source"] = _display_value(raw, "weights_source")
+    else:
+        if margins is not None or "margins_source" in raw:
+            raise ValueError("population margins and margins_source are only used with raking")
+        metadata["weights_source"] = _display_value(raw, "weights_source", "Client-supplied final weights")
     notes = raw.get("analysis_notes", [])
     if not isinstance(notes, list) or any(
         not isinstance(note, str) or not note.strip() or len(note) > 400 for note in notes
@@ -120,18 +142,21 @@ def parse_settings(raw: dict, margins: dict) -> tuple[dict, tuple, str, Reliabil
         if not isinstance(board_note, str) or not board_note.strip() or len(board_note) > 325:
             raise ValueError("board_note must be nonempty text up to 325 characters")
         metadata["board_note"] = board_note.strip()
-    raw_domains = raw.get("domains", list(margins))
-    if not isinstance(raw_domains, list) or not raw_domains:
-        raise ValueError("domains must be a nonempty array of column names or arrays of column names")
+    raw_domains = raw.get("domains", list(margins or {}))
+    if not isinstance(raw_domains, list) or (weighting == "raking" and not raw_domains):
+        raise ValueError("domains must be an array of column names or arrays and cannot be empty with raking")
     domains = [_domain(entry) for entry in raw_domains]
     if len(domains) != len(set(domains)):
         raise ValueError("report settings contain duplicate domains")
-    chart = _domain(raw["chart_table"]) if "chart_table" in raw else (
-        ("age_group",) if ("age_group",) in domains else domains[0]
-    )
-    if chart not in domains:
-        raise ValueError("chart_table must match a requested domain in the same factor order")
-    metadata["chart_table_id"] = table_identity(chart)
+    chart = None
+    if "chart_table" in raw:
+        chart = _domain(raw["chart_table"])
+        if chart not in domains:
+            raise ValueError("chart_table must match a requested domain in the same factor order")
+    elif domains:
+        chart = ("age_group",) if ("age_group",) in domains else domains[0]
+    if chart is not None:
+        metadata["chart_table_id"] = table_identity(chart)
     disclosure = raw.get("disclosure", "precision")
     if disclosure not in ("precision", "complementary"):
         raise ValueError("disclosure must be precision or complementary")
@@ -196,15 +221,40 @@ def write_estimates(rows: list, path: Path) -> None:
             })
 
 
-def build_bundle(frame: pd.DataFrame, margins: dict, settings: dict, inputs: dict, output: Path) -> dict:
+def _calibrate(frame: pd.DataFrame, margins: dict, metadata: dict) -> tuple[pd.DataFrame, dict]:
+    result = rake(frame, margins, **CALIBRATION_OPTIONS)
+    with np.errstate(over="ignore"):
+        factors = result.data["weight"] / result.data["base_weight"]
+    if not np.isfinite(factors).all() or factors.le(0).any():
+        raise ValueError("Some weight adjustment factors exceed the numeric range. Check starting weights.")
+    adjustments = {
+        name: float(value) for name, value in zip(
+            ("min", "p05", "median", "p95", "max"),
+            factors.quantile([0, 0.05, 0.5, 0.95, 1]),
+        )
+    }
+    metadata["calibration"] = [
+        {**dataclasses.asdict(item), "calibrated": item.after} for item in result.balance
+    ]
+    metadata["weight_adjustments"] = adjustments
+    return result.data, {
+        "method": "raking",
+        **CALIBRATION_OPTIONS,
+        "iterations": result.iterations,
+        "max_relative_error": result.max_relative_error,
+        "adjustment_factors": adjustments,
+    }
+
+
+def build_bundle(frame: pd.DataFrame, margins: dict | None, settings: dict, inputs: dict, output: Path) -> dict:
     metadata, domains, lonely, rules = parse_settings(settings, margins)
-    calibration = rake(frame, margins, **CALIBRATION_OPTIONS)
-    rows = estimate_crosstabs(calibration.data, domains=domains, margins=margins, rules=rules, lonely_psu=lonely)
+    weighted, calibration = _calibrate(frame, margins, metadata) if margins is not None else (frame, None)
+    rows = estimate_crosstabs(weighted, domains=domains, margins=margins, rules=rules, lonely_psu=lonely)
     disclosure = metadata["disclosure"]
     if disclosure == "complementary":
         from .disclosure import apply_complementary_suppression
 
-        rows = apply_complementary_suppression(calibration.data, rows)
+        rows = apply_complementary_suppression(weighted, rows)
         disclosure_note = (
             "Complementary suppression screens exact recovery of withheld weighted numerators from "
             "rates and bases in this bundle. Confidential releases require a separate disclosure review."
@@ -214,27 +264,10 @@ def build_bundle(frame: pd.DataFrame, margins: dict, settings: dict, inputs: dic
             "Precision flags screen statistical reliability. Overlapping published cells can reveal "
             "some withheld estimates by differencing."
         )
-    with np.errstate(over="ignore"):
-        factors = calibration.data["weight"] / calibration.data["base_weight"]
-    if not np.isfinite(factors).all():
-        raise ValueError("Some weight adjustment factors exceed the numeric range. Check starting weights.")
-    adjustments = {
-        name: float(value) for name, value in zip(
-            ("min", "p05", "median", "p95", "max"),
-            factors.quantile([0, 0.05, 0.5, 0.95, 1]),
-        )
-    }
-    balance = []
-    for item in calibration.balance:
-        record = dataclasses.asdict(item)
-        record["calibrated"] = record["after"]
-        balance.append(record)
     sizes = frame[["stratum", "psu"]].drop_duplicates().groupby("stratum").size()
     rule_values = dataclasses.asdict(rules)
     metadata.update(
         confidence_level=0.95,
-        calibration=balance,
-        weight_adjustments=adjustments,
         analysis_notes=[
             *metadata["analysis_notes"],
             (
@@ -245,18 +278,19 @@ def build_bundle(frame: pd.DataFrame, margins: dict, settings: dict, inputs: dic
                 "Publication requires at least "
                 f"{rule_values['min_n']} responses, {rule_values['min_effective_n']:g} effective responses "
                 f"and {rule_values['min_degrees_of_freedom']} domain design degrees of freedom. "
-                f"The maximum untrimmed interval width is {rule_values['max_ci_width']:.0%}."
+                f"The maximum untrimmed interval width is {100 * rule_values['max_ci_width']:g}%."
             ),
             disclosure_note,
         ],
     )
     counts = Counter(row.status for row in rows)
     manifest = {
-        "format_version": 2,
+        "format_version": 3,
         "software": {"name": "civic-survey-reports", "version": version("civic-survey-reports")},
         "analysis": {
             "domains": [[domain] if isinstance(domain, str) else list(domain) for domain in domains],
-            "chart_table": json.loads(metadata["chart_table_id"]),
+            "chart_table": json.loads(metadata.get("chart_table_id", "null")),
+            "weighting": metadata["weighting"],
             "disclosure": disclosure,
             "confidence_level": metadata["confidence_level"],
         },
@@ -269,13 +303,7 @@ def build_bundle(frame: pd.DataFrame, margins: dict, settings: dict, inputs: dic
             "singleton_strata": int(sizes.eq(1).sum()),
             "lonely_psu": lonely,
         },
-        "calibration": {
-            "method": "raking",
-            **CALIBRATION_OPTIONS,
-            "iterations": calibration.iterations,
-            "max_relative_error": calibration.max_relative_error,
-            "adjustment_factors": adjustments,
-        },
+        "calibration": calibration,
         "release_rules": rule_values,
         "cell_counts": dict(sorted(counts.items())),
     }
@@ -309,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
     demo.add_argument("--output", type=Path, default=Path("output/demo"))
     custom = commands.add_parser("run", help="run a survey wave from local CSV files")
     custom.add_argument("--input", required=True, type=Path, help="respondent CSV")
-    custom.add_argument("--margins", required=True, type=Path, help="population control CSV")
+    custom.add_argument("--margins", type=Path, help="population control CSV (required for raking)")
     custom.add_argument("--config", required=True, type=Path, help="report settings JSON")
     custom.add_argument("--output", required=True, type=Path, help="new report bundle directory")
     args = parser.parse_args(argv)
@@ -322,25 +350,36 @@ def main(argv: list[str] | None = None) -> int:
             frame, margins, inputs = load_demo(args.cache, offline=args.offline)
             settings = demo_settings(inputs)
         else:
-            respondents, controls, config = [path.read_bytes() for path in (args.input, args.margins, args.config)]
-            frame = read_respondents(respondents)
-            margins = read_margins(args.margins, content=controls)
+            config = args.config.read_bytes()
             settings = json.loads(config)
+            weighting = _weighting(settings)
+            if weighting == "raking" and args.margins is None:
+                raise ValueError("--margins is required with raking")
+            if weighting == "supplied" and args.margins is not None:
+                raise ValueError("--margins is only used with raking")
+            respondents = args.input.read_bytes()
+            frame = read_respondents(respondents)
             inputs = {
                 "respondents": {**fingerprint(respondents), "rows": len(frame)},
-                "controls": fingerprint(controls),
                 "settings": fingerprint(config),
             }
+            margins = None
+            if args.margins is not None:
+                controls = args.margins.read_bytes()
+                margins = read_margins(args.margins, content=controls)
+                inputs["controls"] = fingerprint(controls)
         manifest = build_bundle(frame, margins, settings, inputs, args.output)
     except (csv.Error, OSError, RuntimeError, ValueError) as error:
         print(f"civic-survey: {error}", file=sys.stderr)
         return 2
     published = manifest["cell_counts"].get("publishable", 0)
     total = sum(manifest["cell_counts"].values())
-    print(
-        f"Processed {len(frame):,} respondents. Released {published}/{total} cells. "
-        f"Calibration residual {manifest['calibration']['max_relative_error']:.2e}."
+    calibration = manifest["calibration"]
+    weight_summary = (
+        f"Calibration residual {calibration['max_relative_error']:.2e}."
+        if calibration is not None else "Supplied final weights."
     )
+    print(f"Processed {len(frame):,} respondents. Released {published}/{total} cells. {weight_summary}")
     for artifact in manifest["artifacts"]:
         print(f"  {args.output / artifact['file']}")
     print(f"  {args.output / 'manifest.json'}")

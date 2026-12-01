@@ -174,3 +174,41 @@ def test_workbook_includes_calibration_adjustment_diagnostics(tmp_path):
     assert any("Calibrated weight / starting weight" in row for row in rows)
     assert any(row[:5] == (0.5, 0.8, 1, 1.2, 1.7) for row in rows)
     workbook.close()
+
+
+def test_embedded_pdf_fonts_preserve_utf8_labels_and_chart_intervals(tmp_path):
+    label = "\u0141\u00f3d\u017a"
+    rows = estimates()
+    rows[1]["domain"] = label
+    files = write_reports(
+        rows,
+        {"title": f"Health survey for {label}", "disclosure": "complementary", "weighting": "supplied"},
+        tmp_path,
+    )
+    board = PdfReader(files["board_summary_pdf"]).pages[0]
+    text = board.extract_text()
+    assert f"{label}\n18.5%\n13.5% to 23.5%" in text
+    assert "Release policy\nComplementary suppression" in text
+    assert "Weighting method\nSupplied final weights" in text
+    assert any(
+        font.get_object().get("/FontDescriptor", {}).get("/FontFile2")
+        for font in board["/Resources"]["/Font"].values()
+    )
+    crosstabs = PdfReader(files["crosstabs_pdf"])
+    report = "\n".join(page.extract_text() for page in crosstabs.pages)
+    assert label in report
+    assert "Supplied final weights" in report
+    assert "with calibration residuals" not in report
+    workbook = load_workbook(files["crosstabs_xlsx"])
+    assert workbook["Crosstabs"]["B6"].value == label
+    assert "Calibration" not in workbook.sheetnames
+    assert "Supplied final weights" in " ".join(
+        str(cell) for row in workbook["Notes"].values for cell in row
+    )
+    workbook.close()
+
+
+def test_pdf_rejects_missing_glyph_before_writing_artifacts(tmp_path):
+    with pytest.raises(ValueError, match=r"unsupported PDF glyphs.*U\+1F680"):
+        write_reports(estimates(), {"title": "Survey \U0001F680"}, tmp_path)
+    assert list(tmp_path.iterdir()) == []

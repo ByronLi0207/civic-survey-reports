@@ -6,15 +6,25 @@ Each run produces a report for one binary question and one survey wave. Keep the
 
 | File | Required contents |
 | --- | --- |
-| Respondents CSV | `stratum` and `psu` as text identifiers, `base_weight` as a positive numeric starting weight, and `outcome` as 0, 1 or an empty field. Include a column for each control and reporting dimension. Use one row per sampled record and preserve the nested design. |
-| Controls CSV | `factor,level,target`. Supply a unique row for each level of each control, with a positive target. Every control factor's totals must add to the same population total. Survey and control labels are case-sensitive. |
-| Report settings JSON | Supply `title`, `population`, `period`, `survey_source`, and `margins_source`. Optional settings include `domains`, `chart_table`, `lonely_psu`, `reliability`, `disclosure`, `analysis_notes`, and `board_note`. |
+| Respondents CSV | `stratum` and `psu` as text identifiers, `base_weight` as a positive numeric weight, and `outcome` as 0, 1 or an empty field. Include a column for each control and reporting dimension. Use one row per sampled record and preserve the nested design. |
+| Controls CSV | For raking, provide `factor,level,target`. Supply one row for each level of each control with a positive target. Every control factor's totals must add to the same population total. Survey and control labels are case-sensitive. |
+| Report settings JSON | Supply `title`, `population`, `period`, and `survey_source`. Set `margins_source` for raking. Optional settings include `weighting`, `weights_source`, `domains`, `chart_table`, `lonely_psu`, `reliability`, `disclosure`, `analysis_notes`, and `board_note`. |
 
 Use UTF-8 CSVs with a header. Give missing categorical labels an explicit level when you intend to include them. Match all calibration levels to controls and preserve missing outcome records. Each cluster ID is nested within its stratum, so repeated PSU labels in different strata are allowed.
+
+The embedded PDF fonts cover Latin, Greek and Cyrillic characters in their glyph sets, including Polish accents. An unsupported graphic character produces a message identifying its Unicode code point. Use a display label with supported glyphs for PDF output. [Font provenance and license](../src/surveykit/fonts/)
 
 In `domains`, a name creates a one-way table and an array of names creates a crossed table. For example, `["age_group", "sex", ["age_group", "sex"]]` requests both single-factor panels and their cross. Without the setting, the report creates a single-factor panel for each control. The population and source labels appear in the reports. Use concise display labels and keep source notes helpful to the board.
 
 Set `chart_table` to a requested column name or crossed array in the same factor order, such as `"sex"` or `["age_group", "sex"]`. The board shows the first eight rows from that table. The default selects the one-way `age_group` table when present, then the first requested table.
+
+### Intake limits
+
+| Operation | Maximum size |
+| --- | --- |
+| Reporting | 500 requested cells including the aggregate and empty Cartesian cells. The number of cells multiplied by the number of design records must be at most 100 million. |
+| Calibration variance | 256 projection columns and 10 million matrix elements. The matrix has one row per record and one column for the intercept plus one per nonreference level of each control. |
+| Complementary suppression | When the check is needed, 256 nonempty cells and 32 million cell-by-record memberships. Count all design records when estimating the product. |
 
 ## 2. Produce a new bundle
 
@@ -30,10 +40,22 @@ uv run --locked --python 3.13 civic-survey run \
 
 A successful run writes `board-summary.pdf`, `crosstabs.pdf`, `crosstabs.xlsx`, `estimates.csv`, and `manifest.json`. The manifest includes the software version, ordered reporting tables, selected chart, effective analysis settings and prepared input checksums. The workbook and CSV share stable IDs derived from the raw columns and category values. The output is assembled in a temporary sibling directory before publication. A fresh destination preserves each earlier wave.
 
+### Use approved final weights
+
+Place the approved weights in the respondent file's `base_weight` column. Set `"weighting": "supplied"`, optionally label them with `weights_source`, and omit both the population control CSV and `margins_source`. List `domains` when the report needs subgroup estimates. Without them the bundle contains the aggregate only.
+
+```bash
+uv run --locked --python 3.13 civic-survey run \
+  --input examples/quarter.csv --config examples/report-supplied.json \
+  --output output/quarter-supplied
+```
+
+The report treats these as fixed weights and uses stratified cluster Taylor variance without a calibration residual adjustment. Use a design-specific procedure if inference must account for the original calibration.
+
 ## 3. Verify before circulating
 
 1. Confirm the survey frame, population controls and numerator coding, including changed question wording or department definitions.
-2. Review the workbook's Calibration sheet. Check starting, target and achieved totals. Inspect the minimum, 5th percentile, median, 95th percentile and maximum ratios of calibrated to starting weight.
+2. For raking, review the workbook's Calibration sheet. Check starting, target and achieved totals. Inspect the minimum, 5th percentile, median, 95th percentile and maximum ratios of calibrated to starting weight. For approved final weights, confirm the weight source in the report notes and manifest.
 3. Review the missing counts, publication statuses and reasons in Crosstabs. Check whether the defaults match your organization's precision and disclosure rules. For labeled subgroup estimates, review the intervals before making comparisons.
 4. Read the board and crosstab PDFs at normal page size. Verify that the population, period and source wording are accurate, and archive the manifest with the approved outputs.
 
@@ -57,5 +79,13 @@ uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter-one
 The default `"disclosure": "precision"` policy requires valid n of at least 30, Kish effective n of at least 30, domain design df of at least 8, and an unclipped 95% confidence interval no wider than 30 percentage points. The JSON `reliability` object accepts `min_n`, `min_effective_n`, `min_degrees_of_freedom` and `max_ci_width` (a proportion). Boundary cells and cells with zero estimated variance remain subject to explicit checks.
 
 Marginals and overlapping tables can disclose a withheld weighted rate by differencing under the precision policy. Set `"disclosure": "complementary"` to check whether released rates and denominators from this bundle determine a withheld weighted numerator through exact linear combinations. The tool follows report order and adds suppressions as needed. Place higher-priority tables earlier in `domains`. See [statistical disclosure guidance](https://www150.statcan.gc.ca/n1/pub/12-539-x/steps-etapes/4058325-eng.htm).
+
+The example below uses the same synthetic wave with a service-area split. The small-area estimate fails the precision rules. The complementary check also withholds the main-area estimate because the two released values would otherwise reveal the small-area estimate.
+
+```bash
+uv run --locked --python 3.13 civic-survey run \
+  --input examples/quarter.csv --margins examples/margins.csv \
+  --config examples/report-complementary.json --output output/quarter-complementary
+```
 
 Apply a separate disclosure review for confidential releases. That review should cover repeated waves, other published data, support counts, outcome bounds and inferences from uncertainty measures. Complementary suppression applies to the linear weighted numerators in one bundle.

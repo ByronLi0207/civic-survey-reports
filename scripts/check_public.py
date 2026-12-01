@@ -16,6 +16,7 @@ from zipfile import BadZipFile, ZipFile
 from PIL import Image
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
+from reportlab.pdfbase.ttfonts import TTFontFile, TTFError
 
 
 CJK = re.compile(
@@ -74,6 +75,10 @@ def extract_text(path: str, data: bytes) -> str:
     if suffix == ".png":
         with Image.open(io.BytesIO(data)) as picture:
             return "\n".join(str(value) for value in picture.info.values() if isinstance(value, str))
+    if suffix == ".ttf":
+        font = TTFontFile(io.BytesIO(data), validate=1)
+        names = (font.name, font.familyName, font.styleName, font.fullName, font.uniqueFontID)
+        return "\n".join(name.decode("utf-8") for name in names if name)
     if suffix == ".json":
         return json.dumps(json.loads(data), ensure_ascii=False)
     return data.decode("utf-8")
@@ -98,7 +103,7 @@ def verify(include_history: bool, private_terms: list[str]) -> int:
         counts["files"] += 1
         try:
             content = data.decode("utf-8") if symlink else extract_text(label, data)
-        except (UnicodeError, ValueError, OSError, KeyError, ParseError, BadZipFile, PdfReadError) as exc:
+        except (UnicodeError, ValueError, OSError, KeyError, ParseError, BadZipFile, PdfReadError, TTFError) as exc:
             safe_label = CREDENTIAL.sub("[credential redacted]", label)
             print(f"Cannot read public file {safe_label}: {type(exc).__name__}")
             counts["unreadable files"] += 1
