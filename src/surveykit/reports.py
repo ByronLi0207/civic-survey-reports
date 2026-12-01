@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, is_dataclass
 from functools import cache
+from html import escape as escape_html
 from math import ceil, isfinite
 from numbers import Real
 from pathlib import Path
@@ -47,6 +48,11 @@ REPORT_FONTS = ("DejaVuLGCSans", "DejaVuLGCSans-Bold")
 WEIGHTING_LABEL = {"raking": "Raking", "supplied": "Supplied final weights"}
 RELEASE_LABEL = {"precision": "Precision screening", "complementary": "Complementary suppression"}
 STATUS = {"publishable": "Published", "unreliable": "Suppressed", "unavailable": "Unavailable"}
+CROSSTAB_HEADERS = (
+    "Domain", "Valid n", "Missing n", "Kish n", "Estimate", "Margin of error", "SE", "CI lower", "CI upper",
+    "Status and reason",
+)
+CALIBRATION_HEADERS = ("Factor", "Level", "Before calibration", "Target", "After calibration", "Relative error")
 XLSX_HEADERS = (
     "Table", "Domain", "Estimate", "CI lower", "CI upper", "Margin of error (pp)", "SE (pp)",
     "Valid n", "Missing n", "Effective n", "Weighted base", "Design df", "Status", "Reason",
@@ -55,8 +61,10 @@ XLSX_HEADERS = (
 XLSX_WIDTHS = (24, 38, 13, 13, 13, 22, 11, 12, 12, 13, 17, 12, 16, 57)
 
 
-def write_reports(rows, metadata: Mapping, output_dir: str | Path) -> dict[str, Path]:
-    """Render PDF and XLSX reports, withholding figures for non-publishable estimates.
+def write_reports(
+    rows, metadata: Mapping, output_dir: str | Path, *, include_html: bool = False,
+) -> dict[str, Path]:
+    """Render PDF, XLSX and optional HTML reports from the same release decisions.
 
     ``rows`` accepts estimate dataclasses, mappings, or a pandas DataFrame.
     Estimates and interval endpoints are proportions. Calibration rows can be
@@ -83,6 +91,14 @@ def write_reports(rows, metadata: Mapping, output_dir: str | Path) -> dict[str, 
         if not all(isinstance(row.get(key), str) and row[key] for key in ("table_id", "cell_id")):
             raise ValueError("Estimate rows must supply both a table_id and a cell_id.")
 
+    if metadata.get("release_profile") == "confidential":
+        visible_support = ("n", "n_missing", "effective_n", "weighted_base", "degrees_of_freedom")
+        if metadata.get("calibration") or metadata.get("weight_adjustments") or any(
+            any(row.get(field) is not None for field in visible_support)
+            or _reason(row) not in ("", "Estimate withheld under the release policy")
+            for row in data
+        ):
+            raise ValueError("Confidential report rows and calibration metadata must be redacted before rendering.")
     groups = _groups(data)
     chart_id = _chart_identity(groups, metadata)
     _validate_glyphs(data, metadata)
@@ -96,6 +112,11 @@ def write_reports(rows, metadata: Mapping, output_dir: str | Path) -> dict[str, 
     _write_crosstabs(groups, metadata, paths["crosstabs_pdf"])
     _write_workbook(data, metadata, paths["crosstabs_xlsx"])
     _write_board(groups, chart_id, metadata, paths["board_summary_pdf"])
+    if include_html:
+        paths["board_summary_html"] = directory / "board-summary.html"
+        paths["crosstabs_html"] = directory / "crosstabs.html"
+        _write_board_html(groups, chart_id, metadata, paths["board_summary_html"])
+        _write_crosstabs_html(groups, metadata, paths["crosstabs_html"])
     return paths
 
 
@@ -105,6 +126,15 @@ def _title(metadata: Mapping) -> str:
 
 def _scope(metadata: Mapping) -> str:
     return " / ".join(str(metadata[key]) for key in ("population", "period") if metadata.get(key))
+
+
+def board_scope_lines(metadata: Mapping) -> tuple[str, ...]:
+    """Return the scope and wave lines, in display order."""
+    return tuple(
+        f"{label}: {metadata[key]}"
+        for key, label in (("population", "Population"), ("period", "Reporting period"))
+        if metadata.get(key)
+    )
 
 
 @cache
@@ -200,6 +230,13 @@ def _method_notes(metadata: Mapping) -> list[tuple[str, str]]:
         "Rates use the calibrated weights and exclude missing outcomes from their denominators."
     )
     design = "strata and primary sampling units" if supplied else "calibration residuals, strata and primary sampling units"
+    support = (
+        "Support counts and detailed release reasons are withheld in this profile."
+        if metadata.get("release_profile") == "confidential" else
+        "Valid and missing n are unweighted counts. Effective n is Kish's weight-based diagnostic. "
+        "The weighted base sums the weights of valid responses. Design df measures cluster support. "
+        "Suppressed and unavailable cells show the reason and omit the rate and its uncertainty."
+    )
     notes = [
         ("Weighting method", weighting),
         (
@@ -209,12 +246,7 @@ def _method_notes(metadata: Mapping) -> list[tuple[str, str]]:
             "Interval bounds are clipped to 0% and 100%. The intervals are pointwise.",
         ),
         ("Release policy", _release_policy(metadata)),
-        (
-            "Support and release",
-            "Valid and missing n are unweighted counts. Effective n is Kish's weight-based diagnostic. "
-            "The weighted base sums the weights of valid responses. Design df measures cluster support. "
-            "Suppressed and unavailable cells show the reason and omit the rate and its uncertainty.",
-        ),
+        ("Support and release", support),
     ]
     notes.extend(_sources(metadata))
     for note in metadata.get("analysis_notes", ()):
@@ -466,9 +498,21 @@ def crosstab_display_row(row: Mapping) -> tuple[str, ...]:
     )
 
 
+def _crosstab_intro(metadata: Mapping) -> str:
+    release_note = (
+        "Support counts and detailed release reasons are withheld in this profile."
+        if metadata.get("release_profile") == "confidential"
+        else "Suppressed or unavailable estimates show support counts and a reason."
+    )
+    return f"Weighted shares with {_confidence(metadata)} confidence intervals. {release_note}"
+
+
+def _display_calibration_row(row: tuple) -> tuple:
+    return (*row[:2], *(_format(value, ",.1f") for value in row[2:5]), _format(row[5], ".1e"))
+
+
 def _write_crosstabs(groups: dict[str, list[dict]], metadata: Mapping, path: Path):
     width, height = landscape(letter)
-    confidence = _confidence(metadata)
     pdf = SimpleDocTemplate(
         str(path), pagesize=(width, height), title=f"Survey crosstabs - {_title(metadata)}", author=PRODUCT,
         leftMargin=36, rightMargin=36, topMargin=89, bottomMargin=44, invariant=1,
@@ -486,21 +530,10 @@ def _write_crosstabs(groups: dict[str, list[dict]], metadata: Mapping, path: Pat
         _text(page, width - 46, 21, str(document.page), 8, SLATE, align="right")
         page.restoreState()
 
-    flowables = [
-        _paragraph(
-            f"Weighted shares with {confidence} confidence intervals. "
-            "Suppressed or unavailable estimates show support counts and a reason.",
-            10, SLATE,
-        ),
-        Spacer(1, 12),
-    ]
-    headings = (
-        "Domain", "Valid n", "Missing n", "Kish n", "Estimate", "Margin of error", "SE", "CI lower", "CI upper",
-        "Status and reason",
-    )
+    flowables = [_paragraph(_crosstab_intro(metadata), 10, SLATE), Spacer(1, 12)]
     for group in groups.values():
         flowables.append(_report_table(
-            group[0]["table"], headings, [crosstab_display_row(row) for row in group],
+            group[0]["table"], CROSSTAB_HEADERS, [crosstab_display_row(row) for row in group],
             (174, 40, 43, 45, 50, 57, 40, 47, 47, 165),
             numeric_columns=set(range(1, 9)), flags=True,
         ))
@@ -514,9 +547,8 @@ def _write_crosstabs(groups: dict[str, list[dict]], metadata: Mapping, path: Pat
     calibration = list(_calibration(metadata))
     if calibration:
         flowables.append(_report_table(
-            "Calibration to population totals",
-            ("Factor", "Level", "Before calibration", "Target", "After calibration", "Relative error"),
-            [(*row[:2], *(_format(value, ",.1f") for value in row[2:5]), _format(row[5], ".1e")) for row in calibration],
+            "Calibration to population totals", CALIBRATION_HEADERS,
+            [_display_calibration_row(row) for row in calibration],
             (128, 134, 115, 108, 119, 104), numeric_columns={2, 3, 4, 5},
         ))
     pdf.build(flowables, onFirstPage=frame, onLaterPages=frame)
@@ -557,23 +589,31 @@ def _fit(text: str, width: float, size: int, *, bold=False) -> str:
     return text.rstrip() + "..."
 
 
-def _headline(page, overall: Mapping, confidence: str):
+def _overall_facts(overall: Mapping, confidence: str) -> tuple[tuple[str, str], ...]:
     published = overall["status"] == "publishable"
-    interval = (
-        f"{_format(_published(overall, 'lower'), '.1%')} to {_format(_published(overall, 'upper'), '.1%')}"
-        if published else "-"
+    return (
+        ("Overall estimate", _format(_published(overall, "estimate"), ".1%") if published else "Withheld"),
+        (
+            f"{confidence} confidence interval",
+            f"{_format(_published(overall, 'lower'), '.1%')} to {_format(_published(overall, 'upper'), '.1%')}"
+            if published else "-",
+        ),
+        ("Valid responses", _format(overall.get("n"), ",.0f")),
     )
+
+
+def _headline(page, overall: Mapping, confidence: str):
     widgets = (
-        (48, 163, "Overall estimate", _format(_published(overall, "estimate"), ".1%") if published else "Withheld", 28, MINT),
-        (223, 170, f"{confidence} confidence interval", interval, 16, PAPER),
-        (405, 159, "Valid responses", _format(overall.get("n"), ",.0f"), 24, PAPER),
+        (48, 163, 28, MINT),
+        (223, 170, 16, PAPER),
+        (405, 159, 24, PAPER),
     )
-    for x, width, title, value, size, fill in widgets:
+    for (x, width, size, fill), (title, value) in zip(widgets, _overall_facts(overall, confidence)):
         page.setFillColor(_color(fill))
         page.roundRect(x, 520, width, 67, 7, fill=1, stroke=0)
         _text(page, x + 13, 565, title, 10, SLATE, bold=True)
         _text(page, x + 13, 541, value, size, NAVY, bold=True)
-    if not published:
+    if overall["status"] != "publishable":
         reason = _fit(_reason(overall) or STATUS[overall["status"]], 510, 9)
         _text(page, 48, 504, reason, 9, OCHRE)
 
@@ -591,12 +631,59 @@ def board_chart_heading(table: str) -> str:
 
 
 def board_chart_display_row(row: Mapping) -> tuple[str, ...]:
-    """Return the visible chart row text in reading order."""
+    """Return one chart row using the historical prefix-only label."""
     label = _fit(str(row["domain"]), BOARD_CHART_LABEL_WIDTH, 10)
     estimate, lower, upper = (_published(row, field) for field in ("estimate", "lower", "upper"))
     if estimate is None or lower is None or upper is None:
         return label, STATUS[row["status"]]
     return label, f"{estimate:.1%}", f"{lower:.1%} to {upper:.1%}"
+
+
+def _chart_label_ends(text: str, width: float) -> str:
+    """Abbreviate in the middle so trailing distinctions can remain visible."""
+    text = " ".join(text.split())
+    font = _font_name()
+    if pdfmetrics.stringWidth(text, font, 10) <= width:
+        return text
+    remaining = width - pdfmetrics.stringWidth("...", font, 10)
+
+    def take_edge(characters, budget):
+        edge = []
+        for char in characters:
+            budget -= pdfmetrics.stringWidth(char, font, 10)
+            if budget < 0:
+                break
+            edge.append(char)
+        return "".join(edge)
+
+    beginning = take_edge(text, remaining * 0.32).rstrip()
+    ending = take_edge(reversed(text), remaining * 0.68)[::-1].lstrip()
+    return f"{beginning}...{ending}"
+
+
+def board_chart_display_rows(rows: list[dict]) -> list[tuple[str, ...]]:
+    """Return visible chart rows with a distinct label for each category."""
+    labels = [_chart_label_ends(str(row["domain"]), BOARD_CHART_LABEL_WIDTH) for row in rows]
+    if len(set(labels)) != len(labels):
+        # Shared labels or identical long edges retain their order from the selected table.
+        labels = []
+        for index, row in enumerate(rows, 1):
+            prefix = f"{index}. "
+            available = BOARD_CHART_LABEL_WIDTH - pdfmetrics.stringWidth(prefix, _font_name(), 10)
+            labels.append(prefix + _chart_label_ends(str(row["domain"]), available))
+    return [(label, *board_chart_display_row(row)[1:]) for label, row in zip(labels, rows)]
+
+
+def board_chart_footnote(rows: list[dict]) -> str:
+    shown = rows[:BOARD_CHART_LIMIT]
+    shortened = any(
+        item[0] != " ".join(str(row["domain"]).split())
+        for row, item in zip(shown, board_chart_display_rows(shown))
+    )
+    if len(shown) < len(rows):
+        note = f"First {len(shown)} of {len(rows)} rows shown."
+        return f"{note} See the crosstabs for {'full labels and all groups' if shortened else 'all groups'}."
+    return "See the crosstabs for full labels." if shortened else ""
 
 
 def _plot_domains(page, table: str, rows: list[dict], confidence: str):
@@ -632,9 +719,9 @@ def _plot_domains(page, table: str, rows: list[dict], confidence: str):
 
     spacing = min(44, (chart_top - chart_bottom) / len(plotted))
     top = (chart_top + chart_bottom + spacing * len(plotted)) / 2
-    for index, row in enumerate(plotted):
+    for index, (row, display) in enumerate(zip(plotted, board_chart_display_rows(plotted))):
         y = top - (index + 0.5) * spacing
-        label, metric, *interval = board_chart_display_row(row)
+        label, metric, *interval = display
         _text(page, 66, y - 3, label, 10, INK)
         if not interval:
             _text(page, 545, y - 3, metric, 8, OCHRE, bold=True, align="right")
@@ -652,8 +739,36 @@ def _plot_domains(page, table: str, rows: list[dict], confidence: str):
         _text(page, 545, y + 1, metric, 10, TEAL, bold=True, align="right")
         _text(page, 545, y - 10, interval[0], 8, SLATE, align="right")
 
-    if len(rows) > len(plotted):
-        _text(page, 66, 187, f"First {len(plotted)} of {len(rows)} rows shown. See the crosstabs for all groups.", 8, SLATE)
+    footnote = board_chart_footnote(rows)
+    if footnote:
+        _text(page, 66, 187, footnote, 8, SLATE)
+
+
+def _draw_board_scope(page, metadata: Mapping) -> None:
+    # Two distinct fields fit even when the longest supported labels wrap.
+    top, width, available_height = 655, 516, 62
+    size = 11
+    while True:
+        paragraphs = [_paragraph(line, size, "B6D9D4") for line in board_scope_lines(metadata)]
+        heights = [paragraph.wrap(width, available_height)[1] for paragraph in paragraphs]
+        if sum(heights) <= available_height or size <= 7:
+            break
+        size -= 0.5
+    for paragraph, height in zip(paragraphs, heights):
+        top -= height
+        paragraph.drawOn(page, 48, top)
+
+
+def _subgroup_release_summary(groups: dict[str, list[dict]]) -> str:
+    domains = [row for key, group in groups.items() if key != OVERALL_TABLE_ID for row in group]
+    withheld = sum(row["status"] != "publishable" for row in domains)
+    return f"{withheld:,} of {len(domains):,} subgroup estimates withheld"
+
+
+def _board_note(metadata: Mapping) -> str:
+    return str(metadata.get("board_note") or (
+        "Intervals show sampling uncertainty. See the crosstabs for coverage limits and rules for withholding an estimate."
+    ))
 
 
 def _write_board(groups: dict[str, list[dict]], chart_id: str | None, metadata: Mapping, path: Path):
@@ -662,12 +777,12 @@ def _write_board(groups: dict[str, list[dict]], chart_id: str | None, metadata: 
     page.setTitle(f"Board brief - {_title(metadata)}")
     page.setAuthor(PRODUCT)
     page.setFillColor(_color(NAVY))
-    page.rect(0, 613, width, height - 613, fill=1, stroke=0)
+    page.rect(0, 591, width, height - 591, fill=1, stroke=0)
     page.setFillColor(_color(TEAL))
     page.rect(0, 787, width, 5, fill=1, stroke=0)
     _text(page, 48, 754, "BOARD BRIEF", 10, "B6D9D4", bold=True)
-    _draw_para(page, _title(metadata), 48, 733, 516, 30, "FFFFFF", bold=True, max_height=95)
-    _text(page, 48, 631, _fit(_scope(metadata), 516, 11), 11, "B6D9D4")
+    _draw_para(page, _title(metadata), 48, 733, 516, 30, "FFFFFF", bold=True, max_height=75)
+    _draw_board_scope(page, metadata)
 
     overall = next(iter(groups.get(OVERALL_TABLE_ID, [])), None)
     if overall:
@@ -678,17 +793,12 @@ def _write_board(groups: dict[str, list[dict]], chart_id: str | None, metadata: 
     chart_title = chart_rows[0]["table"] if chart_rows else "Crosstabs"
     _plot_domains(page, chart_title, chart_rows, _confidence(metadata))
 
-    domain_rows = [row for key, group in groups.items() if key != OVERALL_TABLE_ID for row in group]
-    withheld = sum(row["status"] != "publishable" for row in domain_rows)
-    _text(page, 48, 146, f"{withheld:,} of {len(domain_rows):,} subgroup estimates withheld", 12, NAVY, bold=True)
+    _text(page, 48, 146, _subgroup_release_summary(groups), 12, NAVY, bold=True)
     _text(page, 48, 127, "Release policy", 9, SLATE, bold=True)
     _text(page, 132, 127, _release_policy(metadata), 9, INK)
     _text(page, 313, 127, "Weighting method", 9, SLATE, bold=True)
     _text(page, 414, 127, _weighting_method(metadata), 9, INK)
-    note = metadata.get("board_note") or (
-        "Intervals show sampling uncertainty. See the crosstabs for coverage limits and rules for withholding an estimate."
-    )
-    _draw_para(page, str(note), 48, 113, 516, 10, SLATE, max_height=50)
+    _draw_para(page, _board_note(metadata), 48, 113, 516, 10, SLATE, max_height=50)
     page.setStrokeColor(_color(LINE))
     page.line(48, 57, 564, 57)
     sources = " / ".join(value for _, value in _sources(metadata))
@@ -696,3 +806,119 @@ def _write_board(groups: dict[str, list[dict]], chart_id: str | None, metadata: 
         _draw_para(page, sources, 48, 45, 516, 8, SLATE, max_height=37)
     page.showPage()
     page.save()
+
+
+HTML_STYLES = """
+:root { color: #23384b; background: #ffffff; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 72rem; margin: 0 auto; padding: clamp(1rem, 4vw, 3rem); }
+header { border-bottom: 0.2rem solid #116d6c; padding-bottom: 1rem; }
+h1, h2 { line-height: 1.2; color: #142b40; }
+section { margin: 2rem 0; }
+dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); gap: 1rem; }
+dl div { background: #f3f6f8; border-radius: 0.4rem; padding: 0.6rem 1rem; }
+dt { font-weight: 700; } dd { margin: 0.3rem 0 0; }
+caption, th, td { padding: 0.55rem 0.7rem; text-align: left; }
+caption { color: #142b40; font-weight: 700; font-size: 1.1rem; }
+table { width: 100%; border-collapse: collapse; border-bottom: 1px solid #d7e1e8; }
+thead th { color: #ffffff; background: #116d6c; }
+tbody th { overflow-wrap: anywhere; }
+tbody tr:nth-child(even) { background: #f3f6f8; }
+.table-scroll { overflow-x: auto; margin-bottom: 1rem; }
+.table-scroll:focus-visible { outline: 0.15rem solid #116d6c; outline-offset: 0.15rem; }
+"""
+
+
+def _html_facts(pairs: Iterable[tuple[str, str]]) -> str:
+    return "<dl>" + "".join(
+        f"<div><dt>{escape_html(label)}</dt><dd>{escape_html(value)}</dd></div>"
+        for label, value in pairs
+    ) + "</dl>"
+
+
+def _html_table(
+    caption: str, headers: tuple[str, ...], rows: Iterable[tuple], *, table_id: str | None = None,
+) -> str:
+    heading = "".join(f'<th scope="col">{escape_html(label)}</th>' for label in headers)
+    body = []
+    for label, *values in rows:
+        cells = "".join(f"<td>{escape_html(str(value))}</td>" for value in values)
+        body.append(f'<tr><th scope="row">{escape_html(str(label))}</th>{cells}</tr>')
+    identity = f' data-table-id="{escape_html(table_id)}"' if table_id is not None else ""
+    return (
+        f'<div class="table-scroll" role="region" aria-label="{escape_html(caption)}" tabindex="0">'
+        f'<table{identity}><caption>{escape_html(caption)}</caption>'
+        f"<thead><tr>{heading}</tr></thead><tbody>{''.join(body)}</tbody></table></div>"
+    )
+
+
+def _write_html(path: Path, kind: str, metadata: Mapping, sections: Iterable[str]) -> None:
+    title = escape_html(_title(metadata))
+    scope = "".join(f"<p>{escape_html(line)}</p>" for line in board_scope_lines(metadata))
+    path.write_text(
+        '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f"<title>{kind} - {title}</title><style>{HTML_STYLES}</style></head>"
+        f"<body><main><header><h1>{title}</h1><p>{kind}</p>{scope}</header>"
+        f"{''.join(sections)}</main></body></html>\n",
+        encoding="utf-8",
+    )
+
+
+def _write_board_html(
+    groups: dict[str, list[dict]], chart_id: str | None, metadata: Mapping, path: Path,
+) -> None:
+    overall = next(iter(groups.get(OVERALL_TABLE_ID, [])), None)
+    sections = []
+    if overall:
+        sections.append("<section><h2>Overall</h2>" + _html_facts(_overall_facts(overall, _confidence(metadata))))
+        if overall["status"] != "publishable" and _reason(overall):
+            sections.append(f"<p>{escape_html(_reason(overall))}</p>")
+        sections.append("</section>")
+    if chart_id is not None:
+        rows = groups[chart_id]
+        chart_rows = [
+            (
+                row["domain"], _format(_published(row, "estimate"), ".1%"),
+                _format(_published(row, "lower"), ".1%"), _format(_published(row, "upper"), ".1%"),
+                STATUS[row["status"]],
+            )
+            for row in rows[:BOARD_CHART_LIMIT]
+        ]
+        sections.append("<section><h2>Subgroup estimates</h2>")
+        sections.append(_html_table(
+            rows[0]["table"], ("Domain", "Estimate", "CI lower", "CI upper", "Status"), chart_rows,
+            table_id=chart_id,
+        ))
+        if len(rows) > BOARD_CHART_LIMIT:
+            sections.append(f"<p>First {BOARD_CHART_LIMIT} of {len(rows)} rows shown.</p>")
+        sections.append("</section>")
+    sections.append(f"<section><h2>Release notes</h2><p>{_subgroup_release_summary(groups)}</p>")
+    sections.append(_html_facts((
+        ("Release policy", _release_policy(metadata)), ("Weighting method", _weighting_method(metadata)),
+        *_sources(metadata),
+    )))
+    sections.append(
+        f'<p>{escape_html(_board_note(metadata))}</p><p><a href="crosstabs.html">Detailed crosstabs and methods</a></p>'
+        "</section>"
+    )
+    _write_html(path, "Board brief", metadata, sections)
+
+
+def _write_crosstabs_html(groups: dict[str, list[dict]], metadata: Mapping, path: Path) -> None:
+    sections = [
+        '<p><a href="board-summary.html">Board brief</a></p>',
+        f"<section><h2>Crosstabs</h2><p>{escape_html(_crosstab_intro(metadata))}</p>",
+    ]
+    sections.extend(
+        _html_table(group[0]["table"], CROSSTAB_HEADERS, map(crosstab_display_row, group), table_id=table_id)
+        for table_id, group in groups.items()
+    )
+    sections.append("</section><section><h2>Methods and sources</h2>")
+    sections.append(_html_facts(_method_notes(metadata)))
+    calibration = list(_calibration(metadata))
+    if calibration:
+        sections.append(_html_table(
+            "Calibration to population totals", CALIBRATION_HEADERS, map(_display_calibration_row, calibration),
+        ))
+    sections.append("</section>")
+    _write_html(path, "Survey crosstabs", metadata, sections)

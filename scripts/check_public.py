@@ -46,6 +46,31 @@ CREDENTIAL = re.compile(
     """,
     re.VERBOSE,
 )
+CREDENTIAL_ASSIGNMENT = re.compile(
+    r"""(?ix)
+    (?<![\w-])["']?
+    (?:[a-z][\w-]*[_-])?
+    (?:api[_-]?key|access[_-]?key|secret[_-]?access[_-]?key|token|password|passwd|secret)
+    ["']?\s*[:=]\s*
+    (?P<value>"[^"\r\n]+"|'[^'\r\n]+'|[\w.+/~!$%^&*@#-]{8,})
+    """
+)
+AUTHENTICATED_URL = re.compile(r"""(?i)\b[a-z][a-z0-9+.-]*://[^\s/:<>"']+:[^\s/@<>"']+@[^\s/<>"']+""")
+
+
+def literal_credential(match: re.Match) -> bool:
+    value = match["value"].strip("\"'").strip()
+    return len(value) >= 8 and not value.lower().startswith((
+        "$", "{{", "<", "*", "example", "placeholder", "your_", "replace_", "os.", "env.", "settings.",
+    ))
+
+
+def credential_count(text: str) -> int:
+    return (
+        len(CREDENTIAL.findall(text))
+        + len(AUTHENTICATED_URL.findall(text))
+        + sum(literal_credential(match) for match in CREDENTIAL_ASSIGNMENT.finditer(text))
+    )
 
 
 def git(*args: str) -> bytes:
@@ -96,7 +121,7 @@ def verify(include_history: bool, private_terms: list[str]) -> int:
             "private paths": len(PRIVATE_PATH.findall(value)),
             "unexpected emails": sum(email.casefold() not in ALLOWED_EMAILS for email in EMAIL.findall(value)),
             "private identifiers": sum(folded.count(term) for term in terms),
-            "credential signatures": len(CREDENTIAL.findall(value)),
+            "credential signatures": credential_count(value),
         })
 
     def check_file(label: str, data: bytes, *, symlink: bool = False) -> None:
@@ -104,7 +129,7 @@ def verify(include_history: bool, private_terms: list[str]) -> int:
         try:
             content = data.decode("utf-8") if symlink else extract_text(label, data)
         except (UnicodeError, ValueError, OSError, KeyError, ParseError, BadZipFile, PdfReadError, TTFError) as exc:
-            safe_label = CREDENTIAL.sub("[credential redacted]", label)
+            safe_label = "[credential redacted]" if credential_count(label) else label
             print(f"Cannot read public file {safe_label}: {type(exc).__name__}")
             counts["unreadable files"] += 1
             content = ""

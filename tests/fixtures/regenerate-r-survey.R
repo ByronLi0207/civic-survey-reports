@@ -26,15 +26,19 @@ write.csv(
 # Record the already-matched controls on an independent R design. This
 # exercises survey's weighted GREG residuals at the final calibration
 # weights, so the oracle has the derivative appropriate for raking.
-raked_design <- svydesign(
-  ids = ~psu, strata = ~stratum, weights = ~weight,
-  nest = TRUE, data = inputs
-)
-raked_design <- calibrate(
-  raked_design, ~age_group + sex,
-  population = c("(Intercept)" = 300, age_groupYoung = 190, sexMale = 135)
-)
-stopifnot(max(abs(as.numeric(weights(raked_design)) - inputs$weight)) < 1e-9)
+calibrated_design <- function(population) {
+  design <- svydesign(
+    ids = ~psu, strata = ~stratum, weights = ~weight,
+    nest = TRUE, data = population
+  )
+  design <- calibrate(
+    design, ~age_group + sex,
+    population = c("(Intercept)" = 300, age_groupYoung = 190, sexMale = 135)
+  )
+  stopifnot(max(abs(as.numeric(weights(design)) - population$weight)) < 1e-9)
+  design
+}
+raked_design <- calibrated_design(inputs)
 
 age <- inputs$age_group
 sex <- inputs$sex
@@ -82,12 +86,21 @@ singleton_design <- svydesign(
   nest = TRUE, data = singleton
 )
 options(survey.lonely.psu = "average")
-singleton_rows <- reference_rows(
-  singleton_design, "singleton-average", singleton, lapply(masks, function(mask) mask[keep])
+singleton_masks <- lapply(masks, function(mask) mask[keep])
+singleton_raked <- rake(
+  singleton_design, list(~age_group, ~sex), list(age_targets, sex_targets),
+  control = list(epsilon = 1e-12, maxit = 1000)
 )
+singleton$weight <- as.numeric(weights(singleton_raked))
+singleton_raked_design <- calibrated_design(singleton)
 
 write.csv(
-  rbind(reference_rows(base_design, "base"), reference_rows(raked_design, "raked"), singleton_rows),
+  rbind(
+    reference_rows(base_design, "base"),
+    reference_rows(raked_design, "raked"),
+    reference_rows(singleton_design, "singleton-average", singleton, singleton_masks),
+    reference_rows(singleton_raked_design, "raked-singleton-average", singleton, singleton_masks)
+  ),
   file.path(folder, "r-survey-estimates.csv"), row.names = FALSE
 )
 cat("Verified fixtures using survey", as.character(packageVersion("survey")), "\n")

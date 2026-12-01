@@ -31,7 +31,7 @@ def test_custom_input_emits_complete_linked_bundle(tmp_path):
     path = tmp_path / "quarter"
     assert call_custom(path) == 0
     manifest = json.loads((path / "manifest.json").read_text())
-    assert manifest["format_version"] == 3
+    assert manifest["format_version"] == 4
     assert manifest["software"]["version"]
     assert manifest["analysis"]["domains"] == [
         ["age_group"], ["sex"], ["age_group", "sex"], ["service_area"],
@@ -43,7 +43,7 @@ def test_custom_input_emits_complete_linked_bundle(tmp_path):
     assert len(manifest["inputs"]["respondents"]["sha256"]) == 64
     assert manifest["calibration"]["max_relative_error"] < 1e-8
     assert {entry["file"] for entry in manifest["artifacts"]} == {
-        "board-summary.pdf", "crosstabs.pdf", "crosstabs.xlsx", "estimates.csv",
+        "board-summary.pdf", "board-summary.html", "crosstabs.pdf", "crosstabs.html", "crosstabs.xlsx", "estimates.csv",
     }
     assert len(PdfReader(path / "board-summary.pdf").pages) == 1
     assert load_workbook(path / "crosstabs.xlsx", read_only=True).sheetnames

@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import sys
 import tempfile
 from collections import Counter
@@ -18,6 +19,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .disclosure import ESTIMATE_FIELDS, apply_complementary_suppression, redact_confidential_rows
 from .reports import write_reports
 from .statistics import ReliabilityRules, estimate_crosstabs, rake, table_identity
 
@@ -26,12 +28,9 @@ DESIGN_FIELDS = {"stratum", "psu", "base_weight", "outcome", "weight"}
 DISPLAY_FIELDS = ("title", "population", "period", "survey_source")
 SETTING_FIELDS = set(DISPLAY_FIELDS) | {
     "domains", "lonely_psu", "reliability", "analysis_notes", "board_note", "chart_table", "disclosure",
-    "weighting", "margins_source", "weights_source",
+    "weighting", "margins_source", "weights_source", "release_profile",
 }
 CALIBRATION_OPTIONS = {"tolerance": 1e-9, "max_iterations": 1000}
-PUBLIC_STATISTICS = {
-    "estimate", "standard_error", "margin_of_error", "lower", "upper",
-}
 
 
 def fingerprint(content: bytes) -> dict:
@@ -157,10 +156,16 @@ def parse_settings(raw: dict, margins: dict | None) -> tuple[dict, tuple, str, R
         chart = ("age_group",) if ("age_group",) in domains else domains[0]
     if chart is not None:
         metadata["chart_table_id"] = table_identity(chart)
-    disclosure = raw.get("disclosure", "precision")
+    disclosure = raw.get("disclosure")
     if disclosure not in ("precision", "complementary"):
-        raise ValueError("disclosure must be precision or complementary")
+        raise ValueError("Choose a disclosure policy explicitly by specifying precision or complementary.")
     metadata["disclosure"] = disclosure
+    profile = raw.get("release_profile", "standard")
+    if profile not in ("standard", "confidential"):
+        raise ValueError("release_profile must be standard or confidential")
+    if profile == "confidential" and disclosure != "complementary":
+        raise ValueError("The confidential release profile requires complementary disclosure.")
+    metadata["release_profile"] = profile
     lonely = raw.get("lonely_psu", "fail")
     if lonely not in ("fail", "average"):
         raise ValueError("lonely_psu must be fail or average")
@@ -181,14 +186,15 @@ def demo_settings(provenance: dict) -> dict:
         "period": str(provenance["year"]),
         "survey_source": "CDC Behavioral Risk Factor Surveillance System, 2024",
         "margins_source": "U.S. Census Bureau, Vintage 2024 civilian population estimates",
+        "disclosure": "precision",
         "domains": [
             "age_group", "sex", ["age_group", "sex"],
             "race_ethnicity", ["age_group", "race_ethnicity"],
         ],
         "lonely_psu": "average",
         "board_note": (
-            "The interviews cover noninstitutionalized adults. The Census civilian controls can include "
-            "adults in institutions. Intervals show sampling uncertainty. Use the crosstabs to check "
+            "The Census civilian controls can include adults in institutions. "
+            "Intervals show sampling uncertainty. Use the crosstabs to check "
             "subgroup coverage and the reasons for withholding estimates."
         ),
         "analysis_notes": [
@@ -206,15 +212,14 @@ def spreadsheet_text(value: str) -> str:
 
 
 def write_estimates(rows: list, path: Path) -> None:
-    fields = [field.name for field in dataclasses.fields(rows[0])]
+    records = [dataclasses.asdict(row) if dataclasses.is_dataclass(row) else dict(row) for row in rows]
     with path.open("w", encoding="utf-8", newline="") as output:
-        writer = csv.DictWriter(output, fieldnames=fields, lineterminator="\n")
+        writer = csv.DictWriter(output, fieldnames=list(records[0]), lineterminator="\n")
         writer.writeheader()
-        for row in rows:
-            record = dataclasses.asdict(row)
+        for record in records:
             record["reasons"] = " | ".join(record["reasons"])
             if record["status"] != "publishable":
-                record.update(dict.fromkeys(PUBLIC_STATISTICS))
+                record.update(dict.fromkeys(ESTIMATE_FIELDS))
             writer.writerow({
                 key: spreadsheet_text(value) if isinstance(value, str) else value
                 for key, value in record.items()
@@ -246,18 +251,56 @@ def _calibrate(frame: pd.DataFrame, margins: dict, metadata: dict) -> tuple[pd.D
     }
 
 
-def build_bundle(frame: pd.DataFrame, margins: dict | None, settings: dict, inputs: dict, output: Path) -> dict:
+def _validate_diagnostics_destination(path: Path, output: Path, profile: str) -> None:
+    if profile != "confidential":
+        raise ValueError("--analyst-diagnostics requires the confidential release profile.")
+    if os.path.lexists(path):
+        raise ValueError("The analyst diagnostics path already exists.")
+    target, bundle = path.resolve(), output.resolve()
+    if target == bundle or target in bundle.parents or bundle in target.parents:
+        raise ValueError("The analyst diagnostics file must be outside the public bundle.")
+
+
+def _write_analyst_diagnostics(path: Path, payload: dict) -> os.stat_result:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stage = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", prefix=".survey-private-", dir=path.parent, delete=False,
+        ) as stream:
+            stage = Path(stream.name)
+            json.dump(payload, stream, indent=2, allow_nan=False)
+            stream.write("\n")
+        # A hard link publishes the complete owner-only file and fails if the target exists.
+        os.link(stage, path)
+        return stage.stat()
+    finally:
+        if stage is not None:
+            stage.unlink(missing_ok=True)
+
+
+def build_bundle(
+    frame: pd.DataFrame,
+    margins: dict | None,
+    settings: dict,
+    inputs: dict,
+    output: Path,
+    *,
+    analyst_diagnostics: Path | None = None,
+) -> dict:
     metadata, domains, lonely, rules = parse_settings(settings, margins)
+    profile = metadata["release_profile"]
+    if analyst_diagnostics is not None:
+        _validate_diagnostics_destination(analyst_diagnostics, output, profile)
     weighted, calibration = _calibrate(frame, margins, metadata) if margins is not None else (frame, None)
-    rows = estimate_crosstabs(weighted, domains=domains, margins=margins, rules=rules, lonely_psu=lonely)
+    raw_rows = estimate_crosstabs(weighted, domains=domains, margins=margins, rules=rules, lonely_psu=lonely)
+    rows = raw_rows
     disclosure = metadata["disclosure"]
     if disclosure == "complementary":
-        from .disclosure import apply_complementary_suppression
-
         rows = apply_complementary_suppression(weighted, rows)
         disclosure_note = (
-            "Complementary suppression screens exact recovery of withheld weighted numerators from "
-            "rates and bases in this bundle. Confidential releases require a separate disclosure review."
+            "Complementary suppression screens exact recovery of withheld weighted numerators assuming "
+            "the released rates and their weighted bases are known. Confidential releases require a separate disclosure review."
         )
     else:
         disclosure_note = (
@@ -266,32 +309,35 @@ def build_bundle(frame: pd.DataFrame, margins: dict | None, settings: dict, inpu
         )
     sizes = frame[["stratum", "psu"]].drop_duplicates().groupby("stratum").size()
     rule_values = dataclasses.asdict(rules)
+    public_notes = [
+        *metadata["analysis_notes"],
+        (
+            "Publication requires at least "
+            f"{rule_values['min_n']} responses, {rule_values['min_effective_n']:g} effective responses "
+            f"and {rule_values['min_degrees_of_freedom']} domain design degrees of freedom. "
+            f"The maximum untrimmed interval width is {100 * rule_values['max_ci_width']:g}%."
+        ),
+        disclosure_note,
+    ]
     metadata.update(
         confidence_level=0.95,
         analysis_notes=[
-            *metadata["analysis_notes"],
+            *public_notes,
             (
                 f"Singleton PSU policy is {lonely}. The input design has "
                 f"{int(sizes.eq(1).sum())} singleton strata."
             ),
-            (
-                "Publication requires at least "
-                f"{rule_values['min_n']} responses, {rule_values['min_effective_n']:g} effective responses "
-                f"and {rule_values['min_degrees_of_freedom']} domain design degrees of freedom. "
-                f"The maximum untrimmed interval width is {100 * rule_values['max_ci_width']:g}%."
-            ),
-            disclosure_note,
         ],
     )
-    counts = Counter(row.status for row in rows)
     manifest = {
-        "format_version": 3,
+        "format_version": 4,
         "software": {"name": "civic-survey-reports", "version": version("civic-survey-reports")},
         "analysis": {
             "domains": [[domain] if isinstance(domain, str) else list(domain) for domain in domains],
             "chart_table": json.loads(metadata.get("chart_table_id", "null")),
             "weighting": metadata["weighting"],
             "disclosure": disclosure,
+            "release_profile": profile,
             "confidence_level": metadata["confidence_level"],
         },
         "report": metadata,
@@ -305,15 +351,43 @@ def build_bundle(frame: pd.DataFrame, margins: dict | None, settings: dict, inpu
         },
         "calibration": calibration,
         "release_rules": rule_values,
-        "cell_counts": dict(sorted(counts.items())),
     }
+    diagnostics = None
+    if analyst_diagnostics is not None:
+        diagnostics = {
+            **manifest,
+            "format_version": 1,
+            "artifact_type": "private_analyst_diagnostics",
+            "cells": [
+                {**dataclasses.asdict(raw), "release_status": screened.status, "release_reasons": screened.reasons}
+                for raw, screened in zip(raw_rows, rows)
+            ],
+        }
+    if profile == "confidential":
+        public_rows = redact_confidential_rows(rows)
+        metadata = {key: value for key, value in metadata.items() if key not in ("calibration", "weight_adjustments")}
+        metadata["analysis_notes"] = [
+            *public_notes,
+            "The confidential profile omits support counts and cell-specific diagnostic reasons.",
+        ]
+        manifest.update(
+            report=metadata,
+            inputs={},
+            design={"lonely_psu": lonely},
+            calibration={"method": "raking"} if calibration is not None else None,
+        )
+    else:
+        public_rows = [dataclasses.asdict(row) for row in rows]
+    counts = Counter(row["status"] for row in public_rows)
+    manifest["cell_counts"] = dict(sorted(counts.items()))
+
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".survey-", dir=output.parent) as staging:
         bundle = Path(staging) / "report"
         bundle.mkdir()
-        report_paths = write_reports(rows, metadata, bundle)
+        report_paths = write_reports(public_rows, metadata, bundle, include_html=True)
         estimates = bundle / "estimates.csv"
-        write_estimates(rows, estimates)
+        write_estimates(public_rows, estimates)
         artifacts = sorted([*report_paths.values(), estimates], key=lambda path: path.name)
         manifest["artifacts"] = [
             {"file": path.name, **fingerprint(path.read_bytes())}
@@ -322,9 +396,21 @@ def build_bundle(frame: pd.DataFrame, margins: dict | None, settings: dict, inpu
         (bundle / "manifest.json").write_text(
             json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8"
         )
-        if output.exists():
+        if os.path.lexists(output):
             raise ValueError("output directory already exists; choose a new directory")
-        bundle.rename(output)
+        diagnostics_stat = None
+        if analyst_diagnostics is not None and diagnostics is not None:
+            diagnostics_stat = _write_analyst_diagnostics(analyst_diagnostics, diagnostics)
+        try:
+            bundle.rename(output)
+        except OSError:
+            if diagnostics_stat is not None:
+                try:
+                    if os.path.samestat(analyst_diagnostics.lstat(), diagnostics_stat):
+                        analyst_diagnostics.unlink()
+                except FileNotFoundError:
+                    pass
+            raise
     return manifest
 
 
@@ -340,9 +426,10 @@ def main(argv: list[str] | None = None) -> int:
     custom.add_argument("--margins", type=Path, help="population control CSV (required for raking)")
     custom.add_argument("--config", required=True, type=Path, help="report settings JSON")
     custom.add_argument("--output", required=True, type=Path, help="new report bundle directory")
+    custom.add_argument("--analyst-diagnostics", type=Path, help="new private JSON file outside the public bundle")
     args = parser.parse_args(argv)
     try:
-        if args.output.exists():
+        if os.path.lexists(args.output):
             raise ValueError("output directory already exists; choose a new directory")
         if args.command == "demo":
             from .sources import load_demo
@@ -368,18 +455,24 @@ def main(argv: list[str] | None = None) -> int:
                 controls = args.margins.read_bytes()
                 margins = read_margins(args.margins, content=controls)
                 inputs["controls"] = fingerprint(controls)
-        manifest = build_bundle(frame, margins, settings, inputs, args.output)
+        manifest = build_bundle(
+            frame, margins, settings, inputs, args.output,
+            analyst_diagnostics=getattr(args, "analyst_diagnostics", None),
+        )
     except (csv.Error, OSError, RuntimeError, ValueError) as error:
         print(f"civic-survey: {error}", file=sys.stderr)
         return 2
     published = manifest["cell_counts"].get("publishable", 0)
     total = sum(manifest["cell_counts"].values())
     calibration = manifest["calibration"]
-    weight_summary = (
-        f"Calibration residual {calibration['max_relative_error']:.2e}."
-        if calibration is not None else "Supplied final weights."
-    )
-    print(f"Processed {len(frame):,} respondents. Released {published}/{total} cells. {weight_summary}")
+    if manifest["analysis"]["release_profile"] == "confidential":
+        print(f"Released {published}/{total} cells. Confidential release profile.")
+    else:
+        weight_summary = (
+            f"Calibration residual {calibration['max_relative_error']:.2e}."
+            if calibration is not None else "Supplied final weights."
+        )
+        print(f"Processed {len(frame):,} respondents. Released {published}/{total} cells. {weight_summary}")
     for artifact in manifest["artifacts"]:
         print(f"  {args.output / artifact['file']}")
     print(f"  {args.output / 'manifest.json'}")

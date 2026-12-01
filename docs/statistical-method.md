@@ -86,10 +86,11 @@ The order determines which cells take priority. The check covers exact linear re
 ## Independent reference
 
 The regression tests compare against R 4.5.2 with survey 4.5. They check
-individual raking weights and, for 27 cells across three scenarios, the
+individual raking weights and, for 36 cells across four scenarios, the
 weighted denominator, point estimate, standard error, degrees of freedom and
 margin of error. The reference scenarios are a plain weighted design, a
-raked design and a design using the singleton-average policy. The fixture
+raked design, a design using the singleton-average policy, and a raked design
+using the singleton-average policy. The fixture
 includes missing outcomes, repeated PSU labels nested in different strata,
 and domains absent from some PSUs.
 
@@ -113,7 +114,8 @@ reference checks the 2024 analysis against R survey without network access.
 
 ```sh
 uv run --offline --locked --python 3.13 python tests/reference/check_washington.py \
-  --cache .survey-cache --evidence output/washington-validation.json
+  --cache .survey-cache --manifest deliverables/demo/manifest.json \
+  --evidence output/washington-validation.json
 ```
 
 The R 4.5.2 and survey 4.5 check matched all 60 Washington cells on valid

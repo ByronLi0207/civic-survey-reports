@@ -6,6 +6,7 @@
   "margins_source": "Synthetic population controls",
   "domains": ["age_group", "sex", ["age_group", "sex"], "service_area"],
   "lonely_psu": "fail",
+  "disclosure": "precision",
   "analysis_notes": [
     "This example uses simulated survey records and illustrative control totals."
   ]

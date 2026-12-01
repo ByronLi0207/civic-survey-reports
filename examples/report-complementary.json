@@ -4,6 +4,6 @@
   "period": "Example quarterly wave",
   "survey_source": "Synthetic respondent fixture",
   "margins_source": "Synthetic population controls",
-  "domains": ["service_area"],
+  "domains": ["age_group", "sex", ["age_group", "sex"], "service_area"],
   "disclosure": "complementary"
 }
