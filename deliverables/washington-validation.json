@@ -1,9 +1,11 @@
 {
-  "format_version": 1,
+  "format_version": 2,
+  "release_manifest_sha256": "7d15268c993d687a3a6e29aea9eb085d3e1bc24d793d68f11b332fbae7d3f716",
+  "code_revision": "5b3d54503398c3ebb54fc8c9076fcb081850292f",
   "year": 2024,
   "geography": "Washington State",
   "software": {
-    "civic_survey_reports": "0.3.0",
+    "civic_survey_reports": "0.4.0",
     "python": "3.13.14"
   },
   "sources": [
@@ -42,6 +44,39 @@
   },
   "cdc_benchmark": {
     "reference_url": "https://data.cdc.gov/resource/dttw-5yxu.json?%24where=locationabbr%3D%27WA%27%20AND%20year%3D2024%20AND%20break_out_category%3D%27Overall%27%20AND%20questionid%3D%27_RFHLTH%27",
+    "reference_observed_on_utc": "2026-12-01",
+    "reference_rows": [
+      {
+        "datasource": "BRFSS",
+        "year": "2024",
+        "locationabbr": "WA",
+        "questionid": "_RFHLTH",
+        "break_out_category": "Overall",
+        "data_value_type": "Crude Prevalence",
+        "data_value_unit": "%",
+        "responseid": "RESP062",
+        "response": "Fair or Poor Health",
+        "sample_size": "4479",
+        "data_value": "17.23",
+        "confidence_limit_low": "16.64",
+        "confidence_limit_high": "17.82"
+      },
+      {
+        "datasource": "BRFSS",
+        "year": "2024",
+        "locationabbr": "WA",
+        "questionid": "_RFHLTH",
+        "break_out_category": "Overall",
+        "data_value_type": "Crude Prevalence",
+        "data_value_unit": "%",
+        "responseid": "RESP061",
+        "response": "Good or Better Health",
+        "sample_size": "21264",
+        "data_value": "82.77",
+        "confidence_limit_low": "82.17999999999999",
+        "confidence_limit_high": "83.36"
+      }
+    ],
     "weight_variable": "_LLCPWT",
     "checked_fields": [
       "cases",
