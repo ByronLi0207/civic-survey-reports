@@ -2,7 +2,7 @@
   "format_version": 4,
   "software": {
     "name": "civic-survey-reports",
-    "version": "0.4.0"
+    "version": "0.5.0"
   },
   "analysis": {
     "domains": [
@@ -195,13 +195,13 @@
     },
     {
       "file": "crosstabs.xlsx",
-      "bytes": 19562,
-      "sha256": "0d91d8fc5ed8f3671a0aa81ab1f2d796acd6a1dfbc9b0bfa91e681c934c310b5"
+      "bytes": 19564,
+      "sha256": "fc8dde38eaca81dc4895ac154f0efda378570f5468bf2418286d41d8020f5922"
     },
     {
       "file": "estimates.csv",
       "bytes": 19133,
-      "sha256": "679d56cb546ba268e400169f05b1e27eafa43796078d9eb1da2af51fbf809d1e"
+      "sha256": "70a5fdbbcc595c945b43a768f9197a3bd71470ec787e3293aafe49d6030dee1c"
     }
   ]
 }
