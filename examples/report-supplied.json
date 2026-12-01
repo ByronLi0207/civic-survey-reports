@@ -5,5 +5,6 @@
   "survey_source": "Synthetic respondent fixture",
   "weighting": "supplied",
   "weights_source": "Synthetic final weights",
+  "disclosure": "precision",
   "domains": ["age_group", "sex"]
 }

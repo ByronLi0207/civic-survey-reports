@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from surveykit.disclosure import apply_complementary_suppression
+from surveykit.disclosure import apply_complementary_suppression, redact_confidential_rows
 from surveykit.statistics import Estimate
 
 
@@ -100,6 +100,21 @@ def test_no_effect_without_a_positive_base_primary_suppression():
     rows = [cell(data), cell(data, ("region",), ("Absent",), status="unavailable")]
 
     assert apply_complementary_suppression(data, rows) == rows
+
+
+def test_confidential_rows_cannot_distinguish_absent_and_suppressed_outcomes():
+    data = pd.DataFrame({"region": ["North", "South"], "outcome": [0, None]})
+    rows = [
+        cell(data, ("region",), ("North",), status="unreliable"),
+        cell(data, ("region",), ("South",), status="unavailable"),
+    ]
+
+    north, south = redact_confidential_rows(rows)
+
+    fields = ("table", "n", "n_missing", "weighted_base", "effective_n", "degrees_of_freedom", "status", "reasons")
+    assert {field: north[field] for field in fields} == {field: south[field] for field in fields}
+    assert north["estimate"] is None
+    assert rows[0].estimate == 0.5 and rows[0].reasons == ("Small cell",)
 
 
 def test_reports_an_actionable_error_for_large_protected_releases():

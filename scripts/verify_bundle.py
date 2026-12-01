@@ -19,14 +19,20 @@ from surveykit.statistics import OVERALL_CELL_ID, OVERALL_TABLE_ID, cell_identit
 
 
 EXPECTED_ARTIFACTS = {"board-summary.pdf", "crosstabs.pdf", "crosstabs.xlsx", "estimates.csv"}
+HTML_ARTIFACTS = {"board-summary.html", "crosstabs.html"}
 ESTIMATE_FIELDS = ("estimate", "standard_error", "margin_of_error", "lower", "upper")
 WORKBOOK_FIELDS = ("Estimate", "SE (pp)", "Margin of error (pp)", "CI lower", "CI upper")
+SUPPORT_FIELDS = (
+    ("Valid n", "n"), ("Missing n", "n_missing"), ("Effective n", "effective_n"),
+    ("Weighted base", "weighted_base"), ("Design df", "degrees_of_freedom"),
+)
 STATUS_LABEL = {"publishable": "Published", "unreliable": "Suppressed", "unavailable": "Unavailable"}
 CALIBRATION_HEADERS = ("Factor", "Level", "Before calibration", "Target", "After calibration", "Relative error")
 ADJUSTMENT_FIELDS = ("min", "p05", "median", "p95", "max")
 ADJUSTMENT_HEADERS = ("Minimum", "5th percentile", "Median", "95th percentile", "Maximum")
 WEIGHTING_LABEL = {"raking": "Raking", "supplied": "Supplied final weights"}
 DISCLOSURE_LABEL = {"precision": "Precision screening", "complementary": "Complementary suppression"}
+PUBLIC_WITHHELD_REASON = "Estimate withheld under the release policy"
 
 
 def compact(value: str) -> str:
@@ -35,6 +41,27 @@ def compact(value: str) -> str:
 
 def reason_text(row: dict) -> str:
     return ". ".join(reason.rstrip(".") for reason in row["reasons"].split(" | ") if reason)
+
+
+def _confidential(manifest: dict) -> bool:
+    return manifest["format_version"] >= 4 and manifest["analysis"]["release_profile"] == "confidential"
+
+
+def verify_release_profile(manifest: dict) -> None:
+    if manifest["format_version"] < 4:
+        return
+    analysis, report = manifest["analysis"], manifest["report"]
+    profile = analysis.get("release_profile")
+    if profile not in ("standard", "confidential") or report.get("release_profile") != profile:
+        raise ValueError("Manifest and report release profiles differ or are unsupported")
+    if profile == "confidential" and (
+        analysis.get("disclosure") != "complementary"
+        or manifest.get("inputs") != {}
+        or set(manifest.get("design", ())) != {"lonely_psu"}
+        or "calibration" in report
+        or "weight_adjustments" in report
+    ):
+        raise ValueError("Confidential manifest exposes input or design diagnostics or lacks complementary suppression")
 
 
 def verify_csv(bundle: Path, manifest: dict) -> list[dict]:
@@ -64,6 +91,12 @@ def verify_csv(bundle: Path, manifest: dict) -> list[dict]:
         available = [bool(row[field]) for field in ESTIMATE_FIELDS]
         if available != [row["status"] == "publishable"] * len(ESTIMATE_FIELDS):
             raise ValueError("Estimate CSV contains inconsistent status and numeric estimates")
+        if _confidential(manifest) and (
+            any(row[key] != "" for _, key in SUPPORT_FIELDS)
+            or row["status"] not in ("publishable", "unreliable")
+            or row["reasons"] != ("" if row["status"] == "publishable" else PUBLIC_WITHHELD_REASON)
+        ):
+            raise ValueError("Confidential CSV exposes support fields or an outcome-dependent reason")
     return rows
 
 
@@ -87,6 +120,10 @@ def verify_calibration(workbook, manifest: dict) -> None:
             or report.get("weight_adjustments")
         ):
             raise ValueError("Supplied final weights must not include a Calibration sheet or calibration values")
+        return
+    if _confidential(manifest):
+        if "Calibration" in workbook.sheetnames or calibration != {"method": "raking"}:
+            raise ValueError("Confidential bundle exposes calibration diagnostics")
         return
 
     margins = report.get("calibration")
@@ -158,11 +195,11 @@ def verify_workbook(bundle: Path, rows: list[dict], manifest: dict) -> list[tupl
                     raise ValueError("Workbook discloses a withheld result")
             elif not isclose(xlsx[xlsx_key], scale * float(csv_row[csv_key]), rel_tol=1e-12, abs_tol=1e-12):
                 raise ValueError("Workbook and CSV numeric estimates differ")
-        for xlsx_key, csv_key in (
-            ("Valid n", "n"), ("Missing n", "n_missing"), ("Effective n", "effective_n"),
-            ("Weighted base", "weighted_base"), ("Design df", "degrees_of_freedom"),
-        ):
-            if not isclose(xlsx[xlsx_key], float(csv_row[csv_key]), rel_tol=1e-12, abs_tol=1e-12):
+        for xlsx_key, csv_key in SUPPORT_FIELDS:
+            if _confidential(manifest):
+                if xlsx[xlsx_key] is not None:
+                    raise ValueError("Confidential workbook exposes support fields")
+            elif not isclose(xlsx[xlsx_key], float(csv_row[csv_key]), rel_tol=1e-12, abs_tol=1e-12):
                 raise ValueError("Workbook and CSV design diagnostics differ")
         display_labels.append((xlsx["Table"], xlsx["Domain"]))
     return display_labels
@@ -212,9 +249,22 @@ def verify_board_chart(
     actual = lines[start + 1:stop]
     if series:
         shown = series[:BOARD_CHART_LIMIT]
-        expected = [" ".join(part.split()) for row in shown for part in board_chart_display_row(row)]
-        if len(shown) < len(series):
-            expected.append(f"First {len(shown)} of {len(series)} rows shown. See the crosstabs for all groups.")
+        if manifest["format_version"] >= 4:
+            from surveykit.reports import board_chart_display_rows, board_chart_footnote
+
+            displayed = board_chart_display_rows(shown)
+            if len({row[0] for row in displayed}) != len(displayed):
+                raise ValueError("Board chart requires distinct displayed subgroup labels")
+            footnote = board_chart_footnote(series)
+        else:
+            displayed = [board_chart_display_row(row) for row in shown]
+            footnote = (
+                f"First {len(shown)} of {len(series)} rows shown. See the crosstabs for all groups."
+                if len(shown) < len(series) else ""
+            )
+        expected = [" ".join(part.split()) for display in displayed for part in display]
+        if footnote:
+            expected.append(footnote)
         payload = " ".join(actual)
         axis = payload.removesuffix(" " + " ".join(expected))
         if axis == payload or any(not re.fullmatch(r"\d{1,3}(?:\.\d)?%", tick) for tick in axis.split()):
@@ -245,11 +295,18 @@ def verify_pdf_content(
     if overall["status"] == "publishable":
         estimate = f"{float(overall['estimate']):.1%}"
         interval = f"{float(overall['lower']):.1%} to {float(overall['upper']):.1%}"
-    headline = f"Overall estimate {estimate} {confidence} confidence interval {interval} Valid responses {int(overall['n']):,}"
+    support_n = "-" if _confidential(manifest) else f"{int(overall['n']):,}"
+    headline = f"Overall estimate {estimate} {confidence} confidence interval {interval} Valid responses {support_n}"
     withheld = sum(row["status"] != "publishable" for row in rows[1:])
     group_count = f"{withheld:,} of {len(rows) - 1:,} subgroup estimates withheld"
     if compact(headline) not in board_text or compact(group_count) not in board_text:
         raise ValueError("Board summary and CSV headline or subgroup counts differ")
+    if manifest["format_version"] >= 4:
+        from surveykit.reports import board_scope_lines
+
+        scope_and_headline = compact(" ".join((*board_scope_lines(manifest["report"]), headline)))
+        if scope_and_headline not in board_text:
+            raise ValueError("Board population or reporting period differs from the manifest")
     if manifest["format_version"] >= 3:
         verify_board_chart(text, rows, display_labels, manifest, group_count)
 
@@ -267,8 +324,11 @@ def verify_pdf_content(
         ) if released else ("-",) * 5
         status = STATUS_LABEL[row["status"]]
         reason = reason_text(row)
+        support = ("-",) * 3 if _confidential(manifest) else (
+            f"{int(row['n']):,}", f"{int(row['n_missing']):,}", f"{float(row['effective_n']):,.1f}",
+        )
         row_text = compact(" ".join((
-            domain, f"{int(row['n']):,}", f"{int(row['n_missing']):,}", f"{float(row['effective_n']):,.1f}",
+            domain, *support,
             *statistics, f"{status}. {reason}" if reason else status,
         )))
         position = crosstabs_text.find(row_text, cursor)
@@ -308,12 +368,32 @@ def verify_handoff(path: Path, rows: list[dict]) -> None:
         raise ValueError("Executive handoff and CSV headline or cell counts differ")
 
 
-def verify(bundle: Path, *, preview: Path | None = None, handoff: Path | None = None) -> None:
-    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
-    if manifest["format_version"] not in (1, 2, 3):
+def verify_evidence(path: Path, manifest: dict, manifest_bytes: bytes) -> None:
+    evidence = json.loads(path.read_text(encoding="utf-8"))
+    if evidence.get("release_manifest_sha256") != hashlib.sha256(manifest_bytes).hexdigest():
+        raise ValueError("Validation evidence does not bind to this release manifest")
+    code_revision = evidence.get("code_revision")
+    if not isinstance(code_revision, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", code_revision):
+        raise ValueError("Validation evidence lacks a valid code revision")
+    sources = manifest.get("inputs", {}).get("sources")
+    if not sources or evidence.get("sources") != sources:
+        raise ValueError("Validation evidence and release manifest have different source hashes or provenance")
+    if evidence.get("software", {}).get("civic_survey_reports") != manifest.get("software", {}).get("version"):
+        raise ValueError("Validation evidence and release manifest have different software versions")
+
+
+def verify(
+    bundle: Path, *, preview: Path | None = None, handoff: Path | None = None, evidence: Path | None = None,
+) -> None:
+    manifest_bytes = (bundle / "manifest.json").read_bytes()
+    manifest = json.loads(manifest_bytes)
+    if manifest["format_version"] not in (1, 2, 3, 4):
         raise ValueError("Unsupported manifest format version")
+    verify_release_profile(manifest)
     artifacts = manifest["artifacts"]
-    if len(artifacts) != len(EXPECTED_ARTIFACTS) or {item["file"] for item in artifacts} != EXPECTED_ARTIFACTS:
+    filenames = {item["file"] for item in artifacts}
+    expected = EXPECTED_ARTIFACTS | HTML_ARTIFACTS if manifest["format_version"] >= 4 else EXPECTED_ARTIFACTS
+    if len(artifacts) != len(filenames) or filenames != expected:
         raise ValueError("Incomplete artifact list")
     for item in artifacts:
         content = (bundle / item["file"]).read_bytes()
@@ -326,7 +406,10 @@ def verify(bundle: Path, *, preview: Path | None = None, handoff: Path | None = 
         verify_preview(bundle / "board-summary.pdf", preview)
     if handoff is not None:
         verify_handoff(handoff, rows)
-    print(f"Verified bundle {bundle.name}: four artifacts, {len(rows)} cells, one-page board summary.")
+    if evidence is not None:
+        verify_evidence(evidence, manifest, manifest_bytes)
+    artifact_count = "four" if len(artifacts) == 4 else "six"
+    print(f"Verified bundle {bundle.name}: {artifact_count} artifacts, {len(rows)} cells, one-page board summary.")
 
 
 if __name__ == "__main__":
@@ -334,8 +417,9 @@ if __name__ == "__main__":
     parser.add_argument("bundles", type=Path, nargs="+")
     parser.add_argument("--preview", type=Path, help="check the PNG preview against the board PDF")
     parser.add_argument("--handoff", type=Path, help="check the executive handoff against the estimates")
+    parser.add_argument("--evidence", type=Path, help="check R and CDC evidence binding to the release manifest")
     args = parser.parse_args()
-    if len(args.bundles) != 1 and (args.preview or args.handoff):
-        parser.error("preview and handoff checks require a single bundle")
+    if len(args.bundles) != 1 and (args.preview or args.handoff or args.evidence):
+        parser.error("preview, handoff and evidence checks require a single bundle")
     for directory in args.bundles:
-        verify(directory, preview=args.preview, handoff=args.handoff)
+        verify(directory, preview=args.preview, handoff=args.handoff, evidence=args.evidence)

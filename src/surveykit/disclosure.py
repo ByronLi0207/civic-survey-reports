@@ -1,7 +1,7 @@
 """Guard against exact linear recovery of withheld weighted numerators."""
 
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from math import gcd
 from typing import Sequence
 
@@ -14,6 +14,23 @@ from .statistics import Estimate
 _MAX_NONEMPTY_CELLS = 256
 _MAX_MEMBERSHIPS = 32_000_000
 _COMPLEMENTARY_REASON = "Complementary suppression to prevent exact linear recovery"
+ESTIMATE_FIELDS = ("estimate", "standard_error", "margin_of_error", "lower", "upper")
+CONFIDENTIAL_SUPPORT_FIELDS = ("n", "n_missing", "weighted_base", "effective_n", "degrees_of_freedom")
+CONFIDENTIAL_WITHHELD_REASON = "Estimate withheld under the release policy"
+
+
+def redact_confidential_rows(rows: Sequence[Estimate]) -> list[dict]:
+    """Make the public representation independent of held-cell diagnostic reasons."""
+    records = []
+    for row in rows:
+        record = asdict(row)
+        for field in CONFIDENTIAL_SUPPORT_FIELDS:
+            record[field] = None
+        if row.status != "publishable":
+            record.update(dict.fromkeys(ESTIMATE_FIELDS))
+            record.update(status="unreliable", reasons=(CONFIDENTIAL_WITHHELD_REASON,))
+        records.append(record)
+    return records
 
 
 def _membership_masks(data: pd.DataFrame, rows: Sequence[Estimate]) -> list[int]:

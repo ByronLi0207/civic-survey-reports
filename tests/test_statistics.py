@@ -34,14 +34,13 @@ def test_raking_matches_independent_r_weights_and_both_controls(sample):
     assert "weight" not in sample
 
 
-@pytest.mark.parametrize("stage", ["base", "raked", "singleton-average"])
+@pytest.mark.parametrize("stage", ["base", "raked", "singleton-average", "raked-singleton-average"])
 def test_point_estimates_and_taylor_variance_match_r_survey(sample, stage):
-    targets = MARGINS if stage == "raked" else None
+    targets = MARGINS if stage.startswith("raked") else None
+    policy = "average" if stage.endswith("singleton-average") else "fail"
+    if policy == "average":
+        sample = sample.loc[~((sample.stratum == "S1") & (sample.psu == 2))]
     data = rake(sample, targets).data if targets else sample
-    policy = "fail"
-    if stage == "singleton-average":
-        data = data.loc[~((data.stratum == "S1") & (data.psu == 2))]
-        policy = "average"
     estimates = {
         (row.table, row.domain): row
         for row in estimate_crosstabs(data, margins=targets, lonely_psu=policy)

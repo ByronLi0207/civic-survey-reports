@@ -280,7 +280,7 @@ def load_demo(cache_dir: Path, *, offline: bool = False) -> tuple[pd.DataFrame, 
     metadata = {
         "year": 2024,
         "geography": "Washington State",
-        "population_label": "Washington residents age 18 and older (civilian calibration controls)",
+        "population_label": "Washington noninstitutionalized adults age 18 or older in a telephone survey",
         "outcome_label": "Fair or poor self-rated health",
         "base_weight_variable": "_LLCPWT2",
         "source_rows": len(rows),

@@ -5,7 +5,7 @@ import pytest
 from openpyxl import load_workbook
 from pypdf import PdfReader
 
-from surveykit.reports import write_reports
+from surveykit.reports import board_chart_display_rows, write_reports
 
 
 def estimates():
@@ -211,4 +211,67 @@ def test_embedded_pdf_fonts_preserve_utf8_labels_and_chart_intervals(tmp_path):
 def test_pdf_rejects_missing_glyph_before_writing_artifacts(tmp_path):
     with pytest.raises(ValueError, match=r"unsupported PDF glyphs.*U\+1F680"):
         write_reports(estimates(), {"title": "Survey \U0001F680"}, tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_board_preserves_long_category_distinctions_and_reporting_period(tmp_path):
+    overall, first, second, _ = estimates()
+    common = "Survey respondents receiving the regional support package"
+    first["domain"] = f"{common} in North district"
+    second["domain"] = f"{common} in South district"
+    population = (
+        "Adults enrolled in the regional services program who completed a telephone "
+        "interview and lived in a participating county"
+    )
+    files = write_reports(
+        [overall, first, second],
+        {"population": population, "period": "October to December 2025"},
+        tmp_path,
+    )
+    pages = PdfReader(files["board_summary_pdf"]).pages
+    assert len(pages) == 1
+    board = " ".join(pages[0].extract_text().split())
+    assert f"Population: {population}" in board
+    assert "Reporting period: October to December 2025" in board
+    assert "North district" in board and "South district" in board
+
+
+def test_optional_html_has_semantic_tables_and_preserves_release_decisions(tmp_path):
+    rows = estimates()
+    rows[1]["domain"] = "Community <North>"
+    files = write_reports(
+        rows,
+        {"title": "Fair or poor health", "population": "Example adults", "period": "2025"},
+        tmp_path,
+        include_html=True,
+    )
+    board = files["board_summary_html"].read_text(encoding="utf-8")
+    crosstabs = files["crosstabs_html"].read_text(encoding="utf-8")
+    for html in (board, crosstabs):
+        assert '<html lang="en">' in html
+        assert "<main>" in html
+        assert "<caption>" in html
+        assert '<th scope="col">' in html
+        assert '<th scope="row">Community &lt;North&gt;</th>' in html
+        assert "2025" in html
+        assert "98.2%" not in html
+        assert "Suppressed" in html
+    assert "<td>13.5%</td><td>23.5%</td>" in board
+    assert "Fewer than 30 valid responses" in crosstabs
+
+
+def test_chart_labels_with_shared_edges_keep_distinct_row_numbers():
+    _, first, second, _ = estimates()
+    prefix = "Repeat this introductory category label "
+    suffix = " with the same closing words for both categories"
+    first["domain"] = f"{prefix}North{suffix}"
+    second["domain"] = f"{prefix}South{suffix}"
+    labels = [display[0] for display in board_chart_display_rows([first, second])]
+    assert labels[0].startswith("1. ")
+    assert labels[1].startswith("2. ")
+
+
+def test_confidential_renderer_rejects_raw_diagnostics(tmp_path):
+    with pytest.raises(ValueError, match="must be redacted before rendering"):
+        write_reports(estimates(), {"release_profile": "confidential"}, tmp_path, include_html=True)
     assert list(tmp_path.iterdir()) == []

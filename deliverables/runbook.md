@@ -8,7 +8,7 @@ Each run produces a report for one binary question and one survey wave. Keep the
 | --- | --- |
 | Respondents CSV | `stratum` and `psu` as text identifiers, `base_weight` as a positive numeric weight, and `outcome` as 0, 1 or an empty field. Include a column for each control and reporting dimension. Use one row per sampled record and preserve the nested design. |
 | Controls CSV | For raking, provide `factor,level,target`. Supply one row for each level of each control with a positive target. Every control factor's totals must add to the same population total. Survey and control labels are case-sensitive. |
-| Report settings JSON | Supply `title`, `population`, `period`, and `survey_source`. Set `margins_source` for raking. Optional settings include `weighting`, `weights_source`, `domains`, `chart_table`, `lonely_psu`, `reliability`, `disclosure`, `analysis_notes`, and `board_note`. |
+| Report settings JSON | Supply `title`, `population`, `period`, `survey_source` and an explicit `disclosure` choice. Set `margins_source` for raking. Optional settings include `weighting`, `weights_source`, `domains`, `chart_table`, `lonely_psu`, `reliability`, `release_profile`, `analysis_notes`, and `board_note`. |
 
 Use UTF-8 CSVs with a header. Give missing categorical labels an explicit level when you intend to include them. Match all calibration levels to controls and preserve missing outcome records. Each cluster ID is nested within its stratum, so repeated PSU labels in different strata are allowed.
 
@@ -16,7 +16,7 @@ The embedded PDF fonts cover Latin, Greek and Cyrillic characters in their glyph
 
 In `domains`, a name creates a one-way table and an array of names creates a crossed table. For example, `["age_group", "sex", ["age_group", "sex"]]` requests both single-factor panels and their cross. Without the setting, the report creates a single-factor panel for each control. The population and source labels appear in the reports. Use concise display labels and keep source notes helpful to the board.
 
-Set `chart_table` to a requested column name or crossed array in the same factor order, such as `"sex"` or `["age_group", "sex"]`. The board shows the first eight rows from that table. The default selects the one-way `age_group` table when present, then the first requested table.
+Set `chart_table` to a requested column name or crossed array in the same factor order, such as `"sex"` or `["age_group", "sex"]`. The board shows the first eight rows from that table. The default selects the one-way `age_group` table when present, then the first requested table. The HTML versions retain the full category names.
 
 ### Intake limits
 
@@ -38,7 +38,7 @@ uv run --locked --python 3.13 civic-survey run \
   --output output/quarter-one
 ```
 
-A successful run writes `board-summary.pdf`, `crosstabs.pdf`, `crosstabs.xlsx`, `estimates.csv`, and `manifest.json`. The manifest includes the software version, ordered reporting tables, selected chart, effective analysis settings and prepared input checksums. The workbook and CSV share stable IDs derived from the raw columns and category values. The output is assembled in a temporary sibling directory before publication. A fresh destination preserves each earlier wave.
+A successful run writes `board-summary.pdf`, `board-summary.html`, `crosstabs.pdf`, `crosstabs.html`, `crosstabs.xlsx`, `estimates.csv`, and `manifest.json`. The standard manifest includes the software version, ordered reporting tables, selected chart, effective analysis settings and prepared input checksums. The workbook and CSV share stable IDs derived from the raw columns and category values. A fresh destination preserves each earlier wave.
 
 ### Use approved final weights
 
@@ -76,7 +76,7 @@ uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter-one
 
 ## Precision and disclosure
 
-The default `"disclosure": "precision"` policy requires valid n of at least 30, Kish effective n of at least 30, domain design df of at least 8, and an unclipped 95% confidence interval no wider than 30 percentage points. The JSON `reliability` object accepts `min_n`, `min_effective_n`, `min_degrees_of_freedom` and `max_ci_width` (a proportion). Boundary cells and cells with zero estimated variance remain subject to explicit checks.
+The standard precision thresholds require valid n of at least 30, Kish effective n of at least 30, domain design df of at least 8, and an unclipped 95% confidence interval no wider than 30 percentage points. The JSON `reliability` object accepts `min_n`, `min_effective_n`, `min_degrees_of_freedom` and `max_ci_width` (a proportion). Boundary cells and cells with zero estimated variance remain subject to explicit checks.
 
 Marginals and overlapping tables can disclose a withheld weighted rate by differencing under the precision policy. Set `"disclosure": "complementary"` to check whether released rates and denominators from this bundle determine a withheld weighted numerator through exact linear combinations. The tool follows report order and adds suppressions as needed. Place higher-priority tables earlier in `domains`. See [statistical disclosure guidance](https://www150.statcan.gc.ca/n1/pub/12-539-x/steps-etapes/4058325-eng.htm).
 
@@ -88,4 +88,16 @@ uv run --locked --python 3.13 civic-survey run \
   --config examples/report-complementary.json --output output/quarter-complementary
 ```
 
-Apply a separate disclosure review for confidential releases. That review should cover repeated waves, other published data, support counts, outcome bounds and inferences from uncertainty measures. Complementary suppression applies to the linear weighted numerators in one bundle.
+### Prepare a confidential export
+
+Set `"release_profile": "confidential"` and `"disclosure": "complementary"`. The public bundle omits cell counts used for estimation, weighted bases, effective sample sizes, design degrees of freedom, input fingerprints, calibration diagnostics and detailed suppression reasons. Public estimates that pass screening retain their uncertainty measures. Add `--analyst-diagnostics` with a new path outside the public bundle to preserve detailed aggregate diagnostics for the analyst. Use a directory with access limited to authorized analysts. The diagnostics file may contain suppressed estimates and should stay out of circulation and version control.
+
+```bash
+mkdir -p output/private
+uv run --locked --python 3.13 civic-survey run \
+  --input examples/quarter.csv --margins examples/margins.csv \
+  --config examples/report-confidential.json --output output/quarter-confidential \
+  --analyst-diagnostics output/private/quarter-diagnostics.json
+```
+
+Before sharing the public bundle, have the release owner approve the visible groups, metadata, estimates and uncertainty measures against previous waves and other available information. Complementary suppression checks linear weighted numerators within one bundle. The approval should also address reconstruction across releases, small groups, outcome bounds and nonlinear inference.
