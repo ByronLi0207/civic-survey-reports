@@ -3,11 +3,11 @@ message: "If you use Civic Survey Reports, please cite this software."
 title: "Civic Survey Reports"
 type: software
 authors:
-  - family-names: "{{AUTHOR}}"
+  - family-names: "ByronLi0207"
 version: "0.5.0"
 date-released: 2026-12-01
 license: MIT
-repository-code: "https://github.com/{{GITHUB_USER}}/upwork-survey"
+repository-code: "https://github.com/ByronLi0207/upwork-survey"
 keywords:
   - survey calibration
   - complex sampling
