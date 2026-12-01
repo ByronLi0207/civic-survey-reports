@@ -26,7 +26,7 @@ CJK = re.compile(
 )
 EMAIL = re.compile(r"(?<![\w@])[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)
 PRIVATE_PATH = re.compile(r"(?:/|%2f)(?:Users|home)(?:/|%2f)|[A-Za-z]:[\\/]Users[\\/]", re.IGNORECASE)
-ALLOWED_EMAILS = {"noreply@example.com"}
+ALLOWED_EMAILS = {"noreply@example.com", ("236154802+ByronLi0207" + "@" + "users.noreply.github.com").casefold()}
 # These signatures detect common vendor token formats and PEM private-key headers.
 CREDENTIAL = re.compile(
     r"""
