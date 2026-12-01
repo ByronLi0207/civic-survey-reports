@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+
+- Added distinct board chart labels, a separate reporting-period line and a clear Washington telephone survey frame.
+- Added semantic HTML versions of the board, crosstabs and executive handoff with text alternatives for plotted results.
+- Required an explicit disclosure setting for custom runs. Added a confidential export profile that omits support fields and detailed reasons and can write separate analyst diagnostics.
+- Bound Washington R and CDC evidence to its release manifest and code revision. Retained dated, attributed CDC reference rows and CI run identifiers.
+- Added the offline raked singleton-average R fixture, expanded Ubuntu coverage to Python 3.11 through 3.14, and added installed-wheel checks for macOS and Windows.
+- Checked credential assignments and authenticated URLs in the public scan and documented image inspection.
+
 ## 0.3.0
 
 - Made Kish effective sample size stable at the release cutoff, including 30 equal weights. Preserved fractional interval-width thresholds in report notes.
