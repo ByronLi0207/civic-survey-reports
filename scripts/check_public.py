@@ -1,6 +1,7 @@
-"""Check publishable files and Git history for CJK characters and private identifiers."""
+"""Check publishable files and Git history for language, privacy and credentials."""
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -25,6 +26,25 @@ CJK = re.compile(
 EMAIL = re.compile(r"(?<![\w@])[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.IGNORECASE)
 PRIVATE_PATH = re.compile(r"(?:/|%2f)(?:Users|home)(?:/|%2f)|[A-Za-z]:[\\/]Users[\\/]", re.IGNORECASE)
 ALLOWED_EMAILS = {"noreply@example.com"}
+# These signatures detect common vendor token formats and PEM private-key headers.
+CREDENTIAL = re.compile(
+    r"""
+    -----BEGIN[ ]+(?:[A-Z0-9-]+[ ]+)*PRIVATE[ ]+KEY-----
+    |
+    (?<![A-Za-z0-9_])(?:
+        gh[pousr]_[A-Za-z0-9]{36}
+        |github_pat_[A-Za-z0-9_]{60,}
+        |(?:AKIA|ASIA)[A-Z0-9]{16}
+        |AIza[A-Za-z0-9_-]{35}
+        |xox[abprs]-[A-Za-z0-9-]{20,}
+        |(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}
+        |sk-[A-Za-z0-9_-]{32,}
+        |glpat-[A-Za-z0-9_-]{20,}
+        |npm_[A-Za-z0-9]{36}
+    )(?![A-Za-z0-9_])
+    """,
+    re.VERBOSE,
+)
 
 
 def git(*args: str) -> bytes:
@@ -71,24 +91,40 @@ def verify(include_history: bool, private_terms: list[str]) -> int:
             "private paths": len(PRIVATE_PATH.findall(value)),
             "unexpected emails": sum(email.casefold() not in ALLOWED_EMAILS for email in EMAIL.findall(value)),
             "private identifiers": sum(folded.count(term) for term in terms),
+            "credential signatures": len(CREDENTIAL.findall(value)),
         })
 
-    def check_file(label: str, data: bytes) -> None:
+    def check_file(label: str, data: bytes, *, symlink: bool = False) -> None:
         counts["files"] += 1
         try:
-            check(label, extract_text(label, data))
+            content = data.decode("utf-8") if symlink else extract_text(label, data)
         except (UnicodeError, ValueError, OSError, KeyError, ParseError, BadZipFile, PdfReadError) as exc:
-            print(f"Cannot read public file {label}: {type(exc).__name__}")
+            safe_label = CREDENTIAL.sub("[credential redacted]", label)
+            print(f"Cannot read public file {safe_label}: {type(exc).__name__}")
             counts["unreadable files"] += 1
+            content = ""
+        check(label, content)
 
+    worktree_digests: dict[str, bytes] = {}
     tracked_and_new = delimited(git("ls-files", "-z", "--cached", "--others", "--exclude-standard"))
     for filename in sorted(set(tracked_and_new)):
         file = Path(filename)
-        if file.is_symlink():
-            check(filename, os.readlink(file))
-            counts["files"] += 1
-        elif file.is_file():
-            check_file(filename, file.read_bytes())
+        symlink = file.is_symlink()
+        if symlink or file.is_file():
+            data = os.fsencode(os.readlink(file)) if symlink else file.read_bytes()
+            worktree_digests[filename] = hashlib.sha256(data).digest()
+            check_file(filename, data, symlink=symlink)
+
+    # A worktree edit can hide a different file already recorded in the index.
+    for record in delimited(git("ls-files", "-s", "-z")):
+        identity, filename = record.split("\t", 1)
+        mode, digest, _ = identity.split()
+        if mode == "160000":
+            continue
+        data = git("cat-file", "blob", digest)
+        if hashlib.sha256(data).digest() != worktree_digests.get(filename):
+            check_file(filename, data, symlink=mode == "120000")
+
     if include_history and subprocess.run(
         ["git", "rev-parse", "--verify", "HEAD"], capture_output=True, check=False
     ).returncode == 0:
@@ -101,20 +137,22 @@ def verify(include_history: bool, private_terms: list[str]) -> int:
             )
             for record in delimited(git("ls-tree", "-r", "-z", revision)):
                 identity, filename = record.split("\t", 1)
-                _, kind, digest = identity.split()
+                mode, kind, digest = identity.split()
                 key = digest, filename
                 if kind == "blob" and key not in seen:
                     seen.add(key)
-                    check_file(filename, git("cat-file", "blob", digest))
+                    check_file(filename, git("cat-file", "blob", digest), symlink=mode == "120000")
     print(
         f"Public scan: {counts['files']} file versions, {counts['commits']} commits, "
         f"{counts['CJK']} CJK characters, {counts['private paths']} private path matches, "
         f"{counts['unexpected emails']} unexpected email matches, "
         f"{counts['private identifiers']} private identifier matches, "
+        f"{counts['credential signatures']} credential signature matches, "
         f"{counts['unreadable files']} unreadable files."
     )
     return int(any(counts[key] for key in (
-        "CJK", "private paths", "unexpected emails", "private identifiers", "unreadable files",
+        "CJK", "private paths", "unexpected emails", "private identifiers",
+        "credential signatures", "unreadable files",
     )))
 
 
