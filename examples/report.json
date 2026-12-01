@@ -1,0 +1,12 @@
+{
+  "title": "Fair or poor self-rated health",
+  "population": "Illustrative service region adults",
+  "period": "Example quarterly wave",
+  "survey_source": "Synthetic respondent fixture",
+  "margins_source": "Synthetic population controls",
+  "domains": ["age_group", "sex", ["age_group", "sex"], "service_area"],
+  "lonely_psu": "fail",
+  "analysis_notes": [
+    "This example uses simulated survey records and illustrative control totals."
+  ]
+}
