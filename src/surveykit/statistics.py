@@ -1,0 +1,394 @@
+"""Raking, stratified cluster variance, and publication checks for proportions."""
+
+from dataclasses import dataclass
+from itertools import product
+from math import isclose, isfinite, sqrt
+from numbers import Integral, Real
+from typing import Mapping, Sequence
+
+import numpy as np
+import pandas as pd
+from scipy.stats import t
+
+Margins = Mapping[str, Mapping[str, float]]
+Domain = str | tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class BalanceRow:
+    factor: str
+    level: str
+    target: float
+    before: float
+    after: float
+    relative_error: float
+
+
+@dataclass(frozen=True)
+class RakingResult:
+    data: pd.DataFrame
+    balance: tuple[BalanceRow, ...]
+    iterations: int
+    max_relative_error: float
+
+
+@dataclass(frozen=True)
+class ReliabilityRules:
+    """Editorial thresholds for publishing a cell."""
+
+    min_n: int = 30
+    min_effective_n: float = 30.0
+    min_degrees_of_freedom: int = 8
+    max_ci_width: float = 0.30
+
+    def __post_init__(self):
+        _check_positive_integer(self.min_n, "min_n")
+        _check_positive_integer(self.min_degrees_of_freedom, "min_degrees_of_freedom")
+        if not _positive_number(self.min_effective_n):
+            raise ValueError("min_effective_n must be a finite positive number.")
+        if not _positive_number(self.max_ci_width) or self.max_ci_width > 1:
+            raise ValueError("max_ci_width must be a proportion greater than 0 and at most 1.")
+
+
+@dataclass(frozen=True)
+class Estimate:
+    table: str
+    domain: str
+    n: int
+    n_missing: int
+    weighted_base: float
+    estimate: float | None
+    standard_error: float | None
+    margin_of_error: float | None
+    lower: float | None
+    upper: float | None
+    effective_n: float
+    degrees_of_freedom: int
+    status: str
+    reasons: tuple[str, ...]
+
+
+def _positive_number(value):
+    return (
+        isinstance(value, Real) and not isinstance(value, (bool, np.bool_))
+        and isfinite(value) and value > 0
+    )
+
+
+def _check_positive_integer(value, name):
+    if not isinstance(value, Integral) or not _positive_number(value):
+        raise ValueError(f"{name} must be a positive integer.")
+
+
+def _check_columns(data, columns):
+    if data.empty:
+        raise ValueError("The analysis data have no records.")
+    if not data.columns.is_unique:
+        raise ValueError("The analysis data contain duplicate column names.")
+    missing = set(columns).difference(data.columns)
+    if missing:
+        raise ValueError("Missing required columns: " + ", ".join(sorted(missing)))
+
+
+def _labels(values, name):
+    if values.isna().any():
+        raise ValueError(f"{name} contains missing labels. Use an explicit category or fix the input.")
+    labels = values.astype(str)
+    if labels.str.strip().eq("").any():
+        raise ValueError(f"{name} contains blank labels.")
+    return labels
+
+
+def _weights(values, name):
+    try:
+        weights = pd.to_numeric(values).to_numpy(dtype=float, na_value=np.nan)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError(f"{name} must contain finite positive weights.") from exc
+    if not np.all(np.isfinite(weights) & (weights > 0)) or not np.isfinite(weights.sum()):
+        raise ValueError(f"{name} must contain finite positive weights with a finite total.")
+    return weights
+
+
+def _margin_arrays(data, margins):
+    """Validate margin support and align each target vector to record-level codes."""
+    if not isinstance(margins, Mapping) or not margins:
+        raise ValueError("Supply at least one set of population margins.")
+    if any(not isinstance(factor, str) or not factor.strip() for factor in margins):
+        raise ValueError("Margin factors must be nonblank column names.")
+    _check_columns(data, margins)
+    arrays = {}
+    common_total = None
+    for factor, targets in margins.items():
+        if not isinstance(targets, Mapping) or not targets:
+            raise ValueError(f"{factor} must have at least one population level.")
+        if any(not isinstance(level, str) or not level.strip() for level in targets):
+            raise ValueError(f"{factor} population levels must be nonblank strings.")
+        if not all(_positive_number(target) for target in targets.values()):
+            raise ValueError(f"{factor} population targets must be finite positive numbers.")
+        target_values = np.array(list(targets.values()), dtype=float)
+        total = target_values.sum()
+        if not np.isfinite(total):
+            raise ValueError(f"{factor} population targets must have a finite total.")
+        if common_total is not None and not isclose(total, common_total, rel_tol=1e-12):
+            raise ValueError("All margins must sum to the same population total.")
+        common_total = total
+        values = _labels(data[factor], factor)
+        sample_levels = set(values)
+        unsupported = set(targets).difference(sample_levels)
+        untargeted = sample_levels.difference(targets)
+        if unsupported or untargeted:
+            raise ValueError(
+                f"{factor} has incompatible sample and target levels. "
+                f"Levels without sample support: {', '.join(sorted(unsupported)) or 'none'}. "
+                f"Levels without targets: {', '.join(sorted(untargeted)) or 'none'}."
+            )
+        codes = pd.Categorical(values, categories=list(targets)).codes
+        arrays[factor] = (codes, target_values)
+    return arrays
+
+
+def _totals(codes, weights, size):
+    return np.bincount(codes, weights=weights, minlength=size)
+
+
+def rake(
+    data: pd.DataFrame,
+    margins: Margins,
+    *,
+    tolerance: float = 1e-9,
+    max_iterations: int = 1000,
+) -> RakingResult:
+    """Rake positive base weights to a set of categorical population totals."""
+    if not _positive_number(tolerance) or tolerance >= 1:
+        raise ValueError("tolerance must be between 0 and 1.")
+    _check_positive_integer(max_iterations, "max_iterations")
+    _check_columns(data, ("base_weight",))
+    base_weights = _weights(data["base_weight"], "base_weight")
+    controls = _margin_arrays(data, margins)
+
+    weights = base_weights.copy()
+    for iteration in range(1, max_iterations + 1):
+        for codes, target in controls.values():
+            observed = _totals(codes, weights, len(target))
+            with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+                weights = weights * (target / observed)[codes]
+            if not np.all(np.isfinite(weights) & (weights > 0)):
+                raise ValueError("Raking produced invalid weights. Check control totals and support.")
+        residuals = {
+            factor: np.abs(_totals(codes, weights, len(target)) - target) / target
+            for factor, (codes, target) in controls.items()
+        }
+        max_error = max(float(errors.max()) for errors in residuals.values())
+        if max_error <= tolerance:
+            break
+    else:
+        raise ValueError(
+            f"Raking did not converge after {max_iterations} iterations "
+            f"(largest relative margin error {max_error:.3g}). "
+            "Check joint category support and the consistency of controls."
+        )
+
+    balance = []
+    for factor, (codes, target) in controls.items():
+        before = _totals(codes, base_weights, len(target))
+        after = _totals(codes, weights, len(target))
+        for i, level in enumerate(margins[factor]):
+            balance.append(
+                BalanceRow(
+                    factor, level, float(target[i]), float(before[i]), float(after[i]),
+                    float(residuals[factor][i]),
+                )
+            )
+    return RakingResult(data.assign(weight=weights), tuple(balance), iteration, max_error)
+
+
+@dataclass(frozen=True)
+class _Design:
+    record_psu: np.ndarray
+    psu_stratum: np.ndarray
+    psus_per_stratum: np.ndarray
+    variance_scale: np.ndarray
+    average_factor: float
+
+    @classmethod
+    def from_data(cls, data, lonely_psu):
+        if lonely_psu not in ("fail", "average"):
+            raise ValueError("lonely_psu must be 'fail' or 'average'.")
+        strata = _labels(data["stratum"], "stratum")
+        psus = _labels(data["psu"], "psu")
+        nested_psus = pd.MultiIndex.from_arrays([strata, psus])
+        record_psu, pairs = pd.factorize(nested_psus, sort=False)
+        psu_stratum, stratum_names = pd.factorize(pairs.get_level_values(0), sort=False)
+        psus_per_stratum = np.bincount(psu_stratum)
+        regular = psus_per_stratum > 1
+        if not regular.all() and lonely_psu == "fail":
+            names = ", ".join(str(name) for name in stratum_names[~regular][:8])
+            raise ValueError(
+                f"Only one PSU in design stratum or strata: {names}. "
+                "Verify the design or explicitly use lonely_psu='average'."
+            )
+        if not regular.any():
+            raise ValueError("At least one stratum with two or more PSUs is required for variance.")
+        scale = np.zeros(len(psus_per_stratum))
+        scale[regular] = psus_per_stratum[regular] / (psus_per_stratum[regular] - 1)
+        return cls(
+            record_psu, psu_stratum, psus_per_stratum, scale,
+            len(regular) / np.count_nonzero(regular),
+        )
+
+    def domain_df(self, valid):
+        used_psus = np.unique(self.record_psu[valid])
+        return int(len(used_psus) - len(np.unique(self.psu_stratum[used_psus])))
+
+    def standard_error(self, weighted_scores):
+        scores = np.bincount(self.record_psu, weights=weighted_scores)
+        center = np.bincount(self.psu_stratum, weights=scores) / self.psus_per_stratum
+        deviations = scores - center[self.psu_stratum]
+        variance = np.dot(self.variance_scale[self.psu_stratum], deviations**2)
+        return sqrt(float(variance) * self.average_factor)
+
+
+def _calibration_basis(controls, root_weights):
+    columns = [root_weights]
+    for codes, targets in controls.values():
+        columns.extend(root_weights * (codes == i) for i in range(1, len(targets)))
+    matrix = np.column_stack(columns)
+    # With structural zeros some controls can be aliased. Project on their
+    # joint column space without requiring the model matrix to have full rank.
+    basis, singular_values, _ = np.linalg.svd(matrix, full_matrices=False)
+    threshold = np.finfo(float).eps * max(matrix.shape) * singular_values[0]
+    return basis[:, singular_values > threshold]
+
+
+def _outcomes(data):
+    try:
+        values = pd.to_numeric(data["outcome"]).to_numpy(dtype=float, na_value=np.nan)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError("outcome must contain only 0, 1, or missing values.") from exc
+    if not np.all(np.isin(values, (0.0, 1.0)) | np.isnan(values)):
+        raise ValueError("outcome must contain only 0, 1, or missing values.")
+    return values
+
+
+def _cell_estimate(table, label, selected, outcome, weights, root_weights, design, basis, rules):
+    valid = selected & ~np.isnan(outcome)
+    n = int(valid.sum())
+    n_missing = int(selected.sum()) - n
+    if n == 0:
+        return Estimate(
+            table, label, 0, n_missing, 0.0, None, None, None, None, None,
+            0.0, 0, "unavailable", ("No valid responses",),
+        )
+
+    valid_weights = weights[valid]
+    total = float(valid_weights.sum())
+    effective_n = min(float(n), float(1 / np.sum((valid_weights / total) ** 2)))
+    df = design.domain_df(valid)
+    events = int(np.count_nonzero(outcome[valid]))
+    proportion = float(valid_weights[outcome[valid] == 1].sum() / total)
+
+    # Ratio linearization uses zero contributions for missing outcomes and
+    # out-of-domain respondents. Keep them to preserve full design structure.
+    score = np.zeros(len(outcome))
+    score[valid] = root_weights[valid] * (outcome[valid] - proportion) / total
+    if basis is not None:
+        score -= basis @ (basis.T @ score)
+    standard_error = design.standard_error(root_weights * score)
+
+    reasons = []
+    if n < rules.min_n:
+        reasons.append(f"Unweighted sample size below {rules.min_n}")
+    if effective_n < rules.min_effective_n:
+        reasons.append(f"Kish effective sample size below {rules.min_effective_n:g}")
+    if df < rules.min_degrees_of_freedom:
+        reasons.append(f"Domain design degrees of freedom below {rules.min_degrees_of_freedom}")
+
+    margin = lower = upper = None
+    if events in (0, n):
+        reasons.append("No observed events or no observed non-events")
+    elif standard_error <= np.finfo(float).eps:
+        reasons.append("Estimated design variance is zero")
+    elif df > 0:
+        margin = float(t.ppf(0.975, df) * standard_error)
+        lower = max(0.0, proportion - margin)
+        upper = min(1.0, proportion + margin)
+        if 2 * margin > rules.max_ci_width:
+            reasons.append(
+                f"95% interval width exceeds {rules.max_ci_width * 100:g} percentage points"
+            )
+
+    return Estimate(
+        table, label, n, n_missing, total, proportion, standard_error, margin, lower, upper,
+        effective_n, df, "unreliable" if reasons else "publishable", tuple(reasons),
+    )
+
+
+def estimate_crosstabs(
+    data: pd.DataFrame,
+    *,
+    domains: Sequence[Domain] = ("age_group", "sex", ("age_group", "sex")),
+    margins: Margins | None = None,
+    rules: ReliabilityRules | None = None,
+    lonely_psu: str = "fail",
+) -> list[Estimate]:
+    """Estimate an overall binary proportion and requested survey domain cells.
+
+    Pass the raking controls with the raked data to account for calibration in
+    the variance. For a plain weighted design omit the controls. Include all
+    design records, including records with missing outcomes.
+    """
+    weight_column = "weight" if "weight" in data else "base_weight"
+    groups = [(domain,) if isinstance(domain, str) else domain for domain in domains]
+    if any(
+        not isinstance(group, (tuple, list)) or not group
+        or any(not isinstance(factor, str) or not factor.strip() for factor in group)
+        or len(set(group)) != len(group)
+        for group in groups
+    ):
+        raise ValueError("Each domain must name one column or a combination of distinct columns.")
+    if len({tuple(group) for group in groups}) != len(groups):
+        raise ValueError("Requested domains must be distinct.")
+
+    factors = dict.fromkeys(factor for group in groups for factor in group)
+    _check_columns(data, ["stratum", "psu", "outcome", weight_column, *factors])
+    if margins is not None and weight_column != "weight":
+        raise ValueError("Calibration variance requires the raked 'weight' column.")
+
+    weights = _weights(data[weight_column], weight_column)
+    root_weights = np.sqrt(weights)
+    outcome = _outcomes(data)
+    design = _Design.from_data(data, lonely_psu)
+    basis = None
+    if margins is not None:
+        basis = _calibration_basis(_margin_arrays(data, margins), root_weights)
+
+    values = {factor: _labels(data[factor], factor).to_numpy() for factor in factors}
+    levels = {
+        factor: list(margins[factor]) if margins and factor in margins else sorted(set(labels))
+        for factor, labels in values.items()
+    }
+    rules = rules or ReliabilityRules()
+    rows = [
+        _cell_estimate(
+            "Overall", "All respondents", np.ones(len(data), dtype=bool),
+            outcome, weights, root_weights, design, basis, rules,
+        ),
+    ]
+    display_names = {
+        factor: "Race and ethnicity" if factor == "race_ethnicity"
+        else factor.replace("_", " ").capitalize()
+        for factor in factors
+    }
+    for group in groups:
+        table = " x ".join(display_names[factor] for factor in group)
+        for combination in product(*(levels[factor] for factor in group)):
+            selected = np.ones(len(data), dtype=bool)
+            for factor, level in zip(group, combination):
+                selected &= values[factor] == level
+            rows.append(
+                _cell_estimate(
+                    table, " / ".join(combination), selected, outcome, weights,
+                    root_weights, design, basis, rules,
+                )
+            )
+    return rows
