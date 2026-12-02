@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Civic Survey Reports portfolio cover</title>
+<style>
+  :root {
+    color-scheme: light;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color: #132a3d;
+    background: #edf3ef;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0;
+  }
+
+  main {
+    display: grid;
+    grid-template-columns: 49% 51%;
+    min-height: 100vh;
+  }
+
+  .intro {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 78px 74px 82px 90px;
+  }
+
+  h1 {
+    font-family: Georgia, serif;
+    font-size: 107px;
+    font-weight: 400;
+    letter-spacing: -0.04em;
+    line-height: 0.98;
+    margin: 0;
+  }
+
+  .purpose {
+    font-size: 32px;
+    letter-spacing: -0.018em;
+    line-height: 1.35;
+    margin: 34px 0 66px;
+    max-width: 520px;
+  }
+
+  .case-study {
+    border-top: 2px solid #9cbcb4;
+    padding-top: 27px;
+  }
+
+  h2 {
+    color: #2c5e59;
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: 0.085em;
+    margin: 0;
+    text-transform: uppercase;
+  }
+
+  .estimate {
+    color: #0c6664;
+    font-size: 111px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+    letter-spacing: -0.064em;
+    line-height: 1;
+    margin: 21px 0 12px;
+  }
+
+  .measure {
+    font-size: 26px;
+    line-height: 1.35;
+    margin: 0;
+    max-width: 530px;
+  }
+
+  .interval {
+    color: #3a575c;
+    font-size: 21px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.35;
+    margin: 15px 0 0;
+  }
+
+  figure {
+    align-items: center;
+    background: #142d3e;
+    background-image: repeating-linear-gradient(0deg, transparent 0 39px, #213b4b 39px 40px);
+    display: flex;
+    flex-direction: column;
+    gap: 23px;
+    justify-content: center;
+    margin: 0;
+    padding: 62px;
+  }
+
+  figure img {
+    box-shadow: 0 16px 55px #081b28a8;
+    display: block;
+    height: auto;
+    max-width: 100%;
+    width: 692px;
+  }
+
+  figcaption {
+    color: #cce1dd;
+    font-size: 20px;
+    letter-spacing: 0.02em;
+  }
+
+  @media (max-width: 1050px) {
+    main {
+      grid-template-columns: 1fr;
+    }
+
+    .intro, figure {
+      padding: 52px 28px;
+    }
+
+    h1 {
+      font-size: clamp(62px, 12vw, 107px);
+    }
+
+    .purpose {
+      font-size: 26px;
+    }
+  }
+</style>
+</head>
+<body>
+<main>
+  <section class="intro" aria-labelledby="project-title">
+    <h1 id="project-title">Civic Survey<br>Reports</h1>
+    <p class="purpose">Survey weighting and crosstabs for public-sector research teams.</p>
+    <section class="case-study" aria-labelledby="case-title">
+      <h2 id="case-title">2024 Washington case study</h2>
+      <p class="estimate">16.1%</p>
+      <p class="measure">Estimated share of noninstitutionalized adults reporting fair or poor health</p>
+      <p class="interval">95% confidence interval 15.6%–16.6%</p>
+    </section>
+  </section>
+  <figure>
+    <img src="../../deliverables/demo/board-preview.png" width="1224" height="1584"
+         alt="Generated one-page board brief with 25,743 valid responses and confidence intervals for four age groups">
+    <figcaption>Generated PDF board brief</figcaption>
+  </figure>
+</main>
+</body>
+</html>
