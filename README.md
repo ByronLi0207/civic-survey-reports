@@ -1,5 +1,21 @@
 # Civic Survey Reports
 
+Civic Survey Reports helps public-sector research teams turn a survey question into weighted crosstabs and a board-ready brief.
+
+<a href="deliverables/demo/board-summary.pdf"><img src="docs/portfolio/cover.png" width="440" alt="Civic Survey Reports cover with the 2024 Washington health survey board brief"></a>
+
+The 2024 Washington case study estimates that **16.1%** of noninstitutionalized adults reported fair or poor health (95% CI 15.6%–16.6%, 25,743 valid responses). [Generated board brief](deliverables/demo/board-summary.html)
+
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, run the synthetic example from the repository root and open `output/quarter/board-summary.html`.
+
+```bash
+uv run --locked --python 3.13 civic-survey run \
+  --input examples/quarter.csv --margins examples/margins.csv \
+  --config examples/report.json --output output/quarter
+```
+
+## Project overview
+
 Calibrate survey weights and report one binary question from one survey wave, with design-based crosstabs and a one-page brief for the board.
 
 [Board brief PDF](deliverables/demo/board-summary.pdf) · [Analyst workbook XLSX](deliverables/demo/crosstabs.xlsx) · [Board brief HTML](deliverables/demo/board-summary.html)
