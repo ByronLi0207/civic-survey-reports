@@ -1,17 +1,38 @@
-# Civic Survey Reports
+# Civic Survey Reports: Survey weighting and reports for public-sector teams
 
-Civic Survey Reports helps public-sector research teams turn a survey question into weighted crosstabs and a board-ready brief.
+<img src="docs/portfolio/cover.png" width="540" alt="Weighted estimates of fair or poor self-rated health in Washington, overall and by age group, with 95% confidence intervals">
 
-<a href="deliverables/demo/board-summary.pdf"><img src="docs/portfolio/cover.png" width="440" alt="Civic Survey Reports cover with the 2024 Washington health survey board brief"></a>
+<sub>Figure 1. Weighted estimates and 95% confidence intervals from the 2024 Washington BRFSS.</sub>
 
-The 2024 Washington case study estimates that **16.1%** of noninstitutionalized adults reported fair or poor health (95% CI 15.6%–16.6%, 25,743 valid responses). [Generated board brief](deliverables/demo/board-summary.html)
+Civic Survey Reports calibrates a survey wave to population totals and produces a one-page board brief, Excel crosstabs and an aggregate CSV. The 2024 Washington case study estimates that **16.1%** of noninstitutionalized adults reported fair or poor health (95% CI **15.6%–16.6%**, based on **25,743** valid responses). [Generated board brief](deliverables/demo/board-summary.html)
 
-With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed, run the synthetic example from the repository root and open `output/quarter/board-summary.html`.
+## Installation and use
+
+1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/).
+2. From the repository root, run the synthetic example.
+
+   ```bash
+   uv run --locked --python 3.13 civic-survey run \
+     --input examples/quarter.csv --margins examples/margins.csv \
+     --config examples/report.json --output output/quarter
+   ```
+
+3. Open `output/quarter/board-summary.html` to view the board brief.
+
+## Methods and reproducibility
+
+The analysis uses iterative proportional fitting to calibrate weights and Taylor linearization to estimate sampling uncertainty for a stratified, clustered design. [Statistical method](docs/statistical-method.md)
+
+The Washington release was checked against an independent R survey reference and the published CDC estimate with CDC's final weights. [Validation evidence](deliverables/washington-validation.json) · [CDC benchmark](docs/data-sources.md#published-cdc-benchmark)
+
+The confidence intervals describe sampling uncertainty for individual estimates. Coverage and nonresponse can still bias the results. [Methods and scope](#methods-and-scope)
+
+Cite the software and the public data separately. [Software citation](CITATION.cff) · [Data sources](docs/data-sources.md)
+
+Regenerate the figure from the [published estimates](deliverables/demo/estimates.csv) at the repository root.
 
 ```bash
-uv run --locked --python 3.13 civic-survey run \
-  --input examples/quarter.csv --margins examples/margins.csv \
-  --config examples/report.json --output output/quarter
+uv run --no-project --python 3.13 --with matplotlib python docs/portfolio/make_cover.py
 ```
 
 ## Project overview
