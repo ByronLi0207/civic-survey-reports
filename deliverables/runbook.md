@@ -16,7 +16,7 @@ For `run-wave`, list the binary outcome columns in `outcomes`. See the [bundled 
 
 Use unique keys in the report JSON, including nested objects. Displayed crosstab table, category and calibration labels can contain up to 240 characters. The limit covers joined labels in crossed tables. The board accepts titles, populations and reporting periods up to 160 characters and notes up to 325. Shorten a field if its measured wrapping exceeds the available space.
 
-The embedded PDF fonts cover Latin, Greek and Cyrillic characters in their glyph sets, including Polish accents. PDF is part of every export. If a label has an unsupported character, the command names the report field and Unicode code point and exits before writing the report. Replace the display text with supported characters and rerun. [Font provenance and license](../src/surveykit/fonts/)
+The embedded PDF fonts cover Latin, Greek and Cyrillic characters in their glyph sets, including Polish accents. When PDF is selected and a label has an unsupported character, the command names the report field and Unicode code point and exits before writing the report. Replace the display text for PDF or use `--formats xlsx,csv` to keep the original labels in the tables. [Font provenance and license](../src/surveykit/fonts/)
 
 In `domains`, a name creates a one-way table and an array of names creates a crossed table. For example, `["age_group", "sex", ["age_group", "sex"]]` requests both single-factor panels and their cross. Without the setting, the report creates a single-factor panel for each control. The population and source labels appear in the reports. Use concise display labels and keep source notes helpful to the board.
 
@@ -51,7 +51,9 @@ The report treats these as fixed weights and uses stratified cluster Taylor vari
 1. Confirm the survey frame, population controls and numerator coding, including changed question wording or department definitions.
 2. For raking, review the workbook's Calibration sheet. Check starting, target and achieved totals. Inspect the minimum, 5th percentile, median, 95th percentile and maximum ratios of calibrated to starting weight. For approved final weights, confirm the weight source in the report notes and manifest.
 3. Review the missing counts, publication statuses and reasons in Crosstabs. Check whether the defaults match your organization's precision and disclosure rules. For labeled subgroup estimates, review the intervals before making comparisons.
-4. Read the board and crosstab PDFs at normal page size. Verify that the population, period and source wording are accurate, and archive the manifest with the approved outputs.
+4. When exporting PDF, read the board and crosstab PDFs at normal page size. Verify that the population, period and source wording are accurate, and archive the manifest with the approved outputs.
+
+The cross-format verifier takes a complete bundle produced with the default formats.
 
 ```bash
 uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter

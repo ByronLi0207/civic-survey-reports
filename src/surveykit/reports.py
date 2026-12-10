@@ -69,9 +69,10 @@ CrosstabTable = tuple[str, str, list[dict]]
 
 
 def write_reports(
-    rows, metadata: Mapping, output_dir: str | Path, *, include_html: bool = False,
+    rows, metadata: Mapping, output_dir: str | Path, *,
+    include_html: bool = False, include_pdf: bool = True, include_xlsx: bool = True,
 ) -> dict[str, Path]:
-    """Render PDF, XLSX and optional HTML reports from the same release decisions.
+    """Render selected report formats from the same release decisions.
 
     ``rows`` accepts estimate dataclasses, mappings, or a pandas DataFrame.
     Estimates and interval endpoints are proportions. Calibration rows can be
@@ -87,7 +88,8 @@ def write_reports(
     if not data:
         raise ValueError("At least one estimate row is required to write reports.")
     _validate_label_lengths(data, metadata)
-    _validate_xlsx_weight_ranges(data, metadata)
+    if include_xlsx:
+        _validate_xlsx_weight_ranges(data, metadata)
     for row in data:
         if row["status"] not in STATUS:
             raise ValueError(f"Unknown estimate status {row['status']!r}.")
@@ -128,21 +130,24 @@ def write_reports(
     board_groups = next(iter(groups_by_outcome.values()))
     chart_id = _chart_identity(board_groups, board_metadata)
     tables = _crosstab_tables(groups_by_outcome)
-    _validate_glyphs(data, metadata)
-    board_text = _board_text_blocks(board_metadata)
+    if include_pdf:
+        _validate_glyphs(data, metadata)
+        board_text = _board_text_blocks(board_metadata)
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
-    paths = {
-        "crosstabs_pdf": directory / "crosstabs.pdf",
-        "crosstabs_xlsx": directory / "crosstabs.xlsx",
-        "board_summary_pdf": directory / "board-summary.pdf",
-    }
-    try:
-        _write_crosstabs(tables, metadata, paths["crosstabs_pdf"])
-    except LayoutError:
-        raise ValueError("Crosstab text does not fit on a PDF page. Shorten table labels, category labels or notes.") from None
-    _write_workbook(data, metadata, paths["crosstabs_xlsx"])
-    _write_board(board_groups, chart_id, board_metadata, board_text, paths["board_summary_pdf"])
+    paths = {}
+    if include_pdf:
+        paths["crosstabs_pdf"] = directory / "crosstabs.pdf"
+        try:
+            _write_crosstabs(tables, metadata, paths["crosstabs_pdf"])
+        except LayoutError:
+            raise ValueError("Crosstab text does not fit on a PDF page. Shorten table labels, category labels or notes.") from None
+    if include_xlsx:
+        paths["crosstabs_xlsx"] = directory / "crosstabs.xlsx"
+        _write_workbook(data, metadata, paths["crosstabs_xlsx"])
+    if include_pdf:
+        paths["board_summary_pdf"] = directory / "board-summary.pdf"
+        _write_board(board_groups, chart_id, board_metadata, board_text, paths["board_summary_pdf"])
     if include_html:
         paths["board_summary_html"] = directory / "board-summary.html"
         paths["crosstabs_html"] = directory / "crosstabs.html"

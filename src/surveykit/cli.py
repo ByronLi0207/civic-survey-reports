@@ -32,6 +32,7 @@ SETTING_FIELDS = set(DISPLAY_FIELDS) | {
     "weighting", "margins_source", "weights_source", "release_profile", "approved_levels", "outcomes",
 }
 CALIBRATION_OPTIONS = {"tolerance": 1e-9, "max_iterations": 1000}
+DEFAULT_FORMATS = frozenset({"xlsx", "csv", "pdf", "html"})
 GROUPED_NUMBER = re.compile(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?")
 CSV_FIELD_BEFORE_COMMA = re.compile(r'(?:(?:[^",\r\n][^,\r\n]*)?|"(?:[^"]|"")*"),')
 
@@ -151,9 +152,9 @@ def _positive_csv_number(text: str, location: str) -> float:
 
 
 def read_margins(
-    path: Path, *, content: bytes | None = None, fold_columns: bool = False,
+    path: Path, *, content: bytes | None = None, fold_columns: bool = False, identify_file: bool = False,
 ) -> dict[str, dict[str, float]]:
-    filename = "margins CSV"
+    filename = f"margins CSV {path.name!r}" if identify_file else "margins CSV"
     header_line, header, rows = read_csv(
         path.read_bytes() if content is None else content, filename, fold_columns=True,
     )
@@ -178,9 +179,9 @@ def read_margins(
 
 
 def read_respondents(
-    content: bytes, *, outcomes: list[str] | None = None, factors=(),
+    content: bytes, *, outcomes: list[str] | None = None, factors=(), path: Path | None = None,
 ) -> pd.DataFrame:
-    filename = "respondents CSV"
+    filename = f"respondents CSV {path.name!r}" if path is not None else "respondents CSV"
     header_line, header, rows = read_csv(content, filename, fold_columns=outcomes is not None)
     location = f"{filename} line {header_line}"
     if "weight" in header:
@@ -456,6 +457,7 @@ def build_bundle(
     output: Path,
     *,
     analyst_diagnostics: Path | None = None,
+    formats: frozenset[str] = DEFAULT_FORMATS,
 ) -> dict:
     metadata, domains, lonely, rules = settings
     profile = metadata["release_profile"]
@@ -578,13 +580,20 @@ def build_bundle(
     with tempfile.TemporaryDirectory(prefix=".survey-", dir=output.parent) as staging:
         bundle = Path(staging) / "report"
         bundle.mkdir()
-        report_paths = write_reports(public_rows, metadata, bundle, include_html=True)
-        estimates = bundle / "estimates.csv"
-        write_estimates(public_rows, estimates)
-        artifacts = sorted([*report_paths.values(), estimates], key=lambda path: path.name)
+        artifacts = []
+        if formats & {"xlsx", "pdf", "html"}:
+            report_paths = write_reports(
+                public_rows, metadata, bundle,
+                include_html="html" in formats, include_pdf="pdf" in formats, include_xlsx="xlsx" in formats,
+            )
+            artifacts.extend(report_paths.values())
+        if "csv" in formats:
+            estimates = bundle / "estimates.csv"
+            write_estimates(public_rows, estimates)
+            artifacts.append(estimates)
         manifest["artifacts"] = [
             {"file": path.name, **fingerprint(path.read_bytes())}
-            for path in artifacts
+            for path in sorted(artifacts, key=lambda path: path.name)
         ]
         (bundle / "manifest.json").write_text(
             json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8"
@@ -607,6 +616,18 @@ def build_bundle(
     return manifest
 
 
+def _parse_formats(value: str) -> frozenset[str]:
+    formats = frozenset(name.strip().casefold() for name in value.split(","))
+    help_text = "use a comma-separated list of xlsx, csv, pdf or html"
+    if "" in formats:
+        raise argparse.ArgumentTypeError(f"empty format; {help_text}")
+    unknown = formats - DEFAULT_FORMATS
+    if unknown:
+        names = ", ".join(repr(name) for name in sorted(unknown))
+        raise argparse.ArgumentTypeError(f"unknown format {names}; {help_text}")
+    return formats
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -624,7 +645,12 @@ def main(argv: list[str] | None = None) -> int:
         custom.add_argument("--config", required=True, type=Path, help="report settings JSON")
         custom.add_argument("--output", required=True, type=Path, help="output directory that does not exist yet")
         custom.add_argument("--analyst-diagnostics", type=Path, help="new private JSON file outside the public bundle")
+        custom.add_argument(
+            "--formats", type=_parse_formats, metavar="LIST",
+            help="comma-separated output formats: xlsx, csv, pdf, html (default: all)",
+        )
     args = parser.parse_args(argv)
+    formats = getattr(args, "formats", None)
     try:
         if os.path.lexists(args.output):
             raise ValueError("output directory already exists; choose a new directory")
@@ -650,7 +676,7 @@ def main(argv: list[str] | None = None) -> int:
             margins = None
             if args.margins is not None:
                 controls = args.margins.read_bytes()
-                margins = read_margins(args.margins, content=controls, fold_columns=wave)
+                margins = read_margins(args.margins, content=controls, fold_columns=wave, identify_file=formats is not None)
                 inputs["controls"] = fingerprint(controls)
             settings = parse_settings(raw, margins)
             metadata, domains, _, _ = settings
@@ -658,11 +684,15 @@ def main(argv: list[str] | None = None) -> int:
             for domain in domains:
                 factors.update(dict.fromkeys((domain,) if isinstance(domain, str) else domain))
             respondents = args.input.read_bytes()
-            frame = read_respondents(respondents, outcomes=metadata.get("outcomes"), factors=factors)
+            frame = read_respondents(
+                respondents, outcomes=metadata.get("outcomes"), factors=factors,
+                path=args.input if formats is not None else None,
+            )
             inputs = {"respondents": {**fingerprint(respondents), "rows": len(frame)}, **inputs}
         manifest = build_bundle(
             frame, margins, settings, inputs, args.output,
             analyst_diagnostics=getattr(args, "analyst_diagnostics", None),
+            formats=formats or DEFAULT_FORMATS,
         )
     except (csv.Error, OSError, RuntimeError, ValueError) as error:
         print(f"civic-survey: {error}", file=sys.stderr)
@@ -680,10 +710,15 @@ def main(argv: list[str] | None = None) -> int:
         screening = "Precision and disclosure screening"
     else:
         screening = "Precision screening"
+    artifacts = {item["file"] for item in manifest["artifacts"]}
+    estimates = next(
+        name for name in ("crosstabs.xlsx", "estimates.csv", "crosstabs.html", "crosstabs.pdf")
+        if name in artifacts
+    )
     print(f"{screening} kept {kept} of {total} {cells}{scope}.")
-    print(f"Open {args.output / 'crosstabs.xlsx'} to review the estimates.")
+    print(f"Open {args.output / estimates} to review the estimates.")
     print("Public sharing requires a separate disclosure review.")
-    if multi_outcome:
+    if multi_outcome and artifacts & {"board-summary.html", "board-summary.pdf"}:
         print(f"The board brief covers only the first outcome, {outcomes[0]!r}.")
     print(f"See {args.output / 'manifest.json'} for the file list.")
     return 0

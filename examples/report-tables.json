@@ -1,0 +1,17 @@
+{
+  "title": "Fair or poor self-rated health (\u81ea\u8bc4\u5065\u5eb7\u4e00\u822c\u6216\u8f83\u5dee)",
+  "population": "Adults in the service region",
+  "period": "Example quarterly wave",
+  "survey_source": "Synthetic resident health survey",
+  "weighting": "supplied",
+  "weights_source": "Synthetic final survey weights",
+  "disclosure": "precision",
+  "domains": ["age_group", "sex", "service_area"],
+  "reliability": {
+    "min_n": 10,
+    "min_effective_n": 9,
+    "min_degrees_of_freedom": 3,
+    "max_ci_width": 0.6
+  },
+  "analysis_notes": ["The simulated records use illustrative publication thresholds."]
+}

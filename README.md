@@ -87,6 +87,25 @@ The settings file names the report, lists the groups to tabulate and sets the sc
 | `board-summary.html`, `board-summary.pdf` | a one-page summary with the headline estimate and a selected breakdown when available |
 | `manifest.json` | report settings and checksums of the output files. Standard bundles also record input checksums. |
 
+### Choose output formats
+
+`run` and `run-wave` accept a comma-separated list of `xlsx`, `csv`, `pdf` and `html`. By default they write all four formats. The manifest always lists the files produced.
+
+From the root of a cloned repository, export tables for a simulated survey with a bilingual report title.
+
+```sh
+uv run --locked --python 3.13 civic-survey run \
+  --input examples/service-area-tables.csv --config examples/report-tables.json \
+  --formats xlsx,csv --output output/service-area-tables
+```
+
+```text
+Precision screening kept 7 of 8 cells.
+Open output/service-area-tables/crosstabs.xlsx to review the estimates.
+Public sharing requires a separate disclosure review.
+See output/service-area-tables/manifest.json for the file list.
+```
+
 ## Method
 
 - Weights are raked (iterative proportional fitting) to the supplied margins. Final weights that have already been approved can be used unchanged instead.
@@ -109,7 +128,7 @@ The survey source is CDC's 2024 Behavioral Risk Factor Surveillance System (BRFS
 
 - Outcomes must be coded `0`, `1` or blank. Recode rating scales, refusals and don't-know answers before running the tool and document how they affect the denominator.
 - Use the confidence intervals only for probability samples. Adding weights and design columns to an open-link or other volunteer survey cannot establish its sampling error. [AAPOR disclosure standards](https://aapor.org/standards-and-ethics/disclosure-standards/)
-- Both commands write PDFs as part of the report. Use display labels supported by the bundled fonts. An unsupported character stops the run with exit code `2` before any report files are written. [PDF font limits](deliverables/runbook.md#1-prepare-the-survey-files)
+- PDF export checks display labels against the bundled fonts. An unsupported character stops the run with exit code `2` before any report files are written. [PDF font limits](deliverables/runbook.md#1-prepare-the-survey-files)
 - Variance assumes the first-stage sample was drawn with replacement, with no finite population correction or replicate weights.
 - Weighting corrects the sample's composition on the chosen margins only. Coverage and nonresponse bias need separate thought.
 - Intervals are for single estimates. Comparing two groups needs a separate test.
