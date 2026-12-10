@@ -135,6 +135,39 @@ def test_singleton_design_stratum_has_a_clear_diagnostic(sample):
         estimate_crosstabs(sample)
 
 
+@pytest.mark.parametrize("lonely_psu", ["fail", "average"])
+def test_design_without_a_multi_psu_stratum_explains_the_minimum(lonely_psu):
+    frame = pd.DataFrame({
+        "stratum": ["Pilot"], "psu": ["Block A"], "base_weight": [35.0], "outcome": [0],
+    })
+    with pytest.raises(ValueError, match="two or more sampled PSUs.*stratum and psu"):
+        estimate_crosstabs(frame, domains=[], lonely_psu=lonely_psu)
+
+
+def test_reliability_rejects_a_threshold_outside_the_numeric_range():
+    with pytest.raises(ValueError, match="min_effective_n must be a finite positive number"):
+        ReliabilityRules(min_effective_n=10**400)
+
+
+@pytest.mark.filterwarnings("error:overflow encountered in reduce:RuntimeWarning")
+@pytest.mark.parametrize(("overflow_column", "units"), [("base_weight", "weight"), ("target", "population")])
+def test_raking_reports_an_overflowing_total_without_a_runtime_warning(overflow_column, units):
+    frame = pd.DataFrame({"base_weight": [35.0, 65.0], "service_area": ["North", "South"]})
+    targets = {"service_area": {"North": 35.0, "South": 65.0}}
+    if overflow_column == "base_weight":
+        frame["base_weight"] = [1e308, 1e308]
+    else:
+        targets["service_area"] = {"North": 1e308, "South": 1e308}
+    with pytest.raises(ValueError, match=rf"{overflow_column}.*total.*{units} units"):
+        rake(frame, targets)
+
+
+def test_raking_names_the_control_with_an_unrepresentable_adjustment():
+    frame = pd.DataFrame({"base_weight": [5e-324, 5e-324], "service_area": ["North", "North"]})
+    with pytest.raises(ValueError, match="service_area.*numeric range.*base_weight.*target"):
+        rake(frame, {"service_area": {"North": 100.0}})
+
+
 def test_overall_label_applies_to_all_eligible_ages(sample):
     result, = estimate_crosstabs(sample, domains=())
     assert result.table == "Overall"

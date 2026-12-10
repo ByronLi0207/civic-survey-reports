@@ -33,19 +33,41 @@ SETTING_FIELDS = set(DISPLAY_FIELDS) | {
 }
 CALIBRATION_OPTIONS = {"tolerance": 1e-9, "max_iterations": 1000}
 GROUPED_NUMBER = re.compile(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?")
+CSV_FIELD_BEFORE_COMMA = re.compile(r'(?:(?:[^",\r\n][^,\r\n]*)?|"(?:[^"]|"")*"),')
 
 
 def fingerprint(content: bytes) -> dict:
     return {"bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()}
 
 
-def _csv_records(reader, filename: str):
+def _quote_error_column(stream: io.StringIO, start: int, end: int) -> int:
+    # The CSV reader reports lines only. Count the valid fields before the bad one.
+    stream.seek(0)
+    for _ in range(start - 1):
+        stream.readline()
+    record = "".join(stream.readline() for _ in range(end - start + 1))
+    column = 1
+    offset = 0
+    while match := CSV_FIELD_BEFORE_COMMA.match(record, offset):
+        offset = match.end()
+        column += 1
+    return column
+
+
+def _csv_records(stream: io.StringIO, filename: str):
+    reader = csv.reader(stream, strict=True)
     while True:
         line = reader.line_num + 1
         try:
             row = next(reader, None)
         except csv.Error as error:
-            raise ValueError(f"{filename} line {line}: malformed CSV record ({error})") from error
+            if "field larger than field limit" in str(error):
+                raise ValueError(f"{filename} line {line}: a field exceeds the CSV size limit; shorten it") from error
+            column = _quote_error_column(stream, line, reader.line_num)
+            raise ValueError(
+                f"{filename} line {line}, column {column}: malformed CSV record ({error}); "
+                "close quoted fields and double any quotes inside them"
+            ) from error
         if row is None:
             return
         if row and (len(row) > 1 or row[0].strip()):
@@ -53,8 +75,16 @@ def _csv_records(reader, filename: str):
 
 
 def read_csv(content: bytes, filename: str, *, fold_columns: bool = False):
-    stream = io.StringIO(content.decode("utf-8-sig"), newline="")
-    records = _csv_records(csv.reader(stream, strict=True), filename)
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        prefix = error.object[:error.start].decode("utf-8")
+        lines = re.split(r"\r\n|\r|\n", prefix)
+        raise ValueError(
+            f"{filename} line {len(lines)}, text column {len(lines[-1]) + 1}: "
+            "invalid UTF-8; export the file as UTF-8 CSV"
+        ) from error
+    records = _csv_records(io.StringIO(text, newline=""), filename)
     header_line, fields = next(records, (1, []))
     if not fields:
         raise ValueError(f"{filename} line {header_line}, column 1: missing header")
@@ -63,19 +93,24 @@ def read_csv(content: bytes, filename: str, *, fold_columns: bool = False):
     for index, field in enumerate(fields, 1):
         name = field.casefold() if fold_columns else field
         if not name:
-            raise ValueError(f"{filename} line {header_line}, column {index}: empty column name")
+            raise ValueError(f"{filename} line {header_line}, column {index}: name the header or remove the column")
         if name in seen:
-            raise ValueError(f"{filename} line {header_line}, column {field!r}: duplicate column name")
+            raise ValueError(
+                f"{filename} line {header_line}, column {field!r}: duplicate column name; rename or remove it"
+            )
         header.append(name)
         seen.add(name)
     rows = []
     for line, row in records:
         if len(row) < len(header):
-            raise ValueError(f"{filename} line {line}, column {fields[len(row)]!r}: missing field")
+            raise ValueError(
+                f"{filename} line {line}, column {fields[len(row)]!r}: missing field; "
+                "keep a comma-delimited field for every header"
+            )
         if len(row) > len(header):
             raise ValueError(
                 f"{filename} line {line}, column {len(header) + 1}: unexpected field; "
-                "quote numbers that contain commas"
+                'remove surplus fields and quote numbers that contain commas (for example, "1,250")'
             )
         rows.append((line, row))
     if not rows:
@@ -83,10 +118,24 @@ def read_csv(content: bytes, filename: str, *, fold_columns: bool = False):
     return header_line, header, rows
 
 
-def _require_columns(header, required, location: str) -> None:
+def _column_indices(header, required, location: str) -> dict[str, int]:
+    exact = {name: index for index, name in enumerate(header)}
+    indices = {name: exact[name] for name in required if name in exact}
+    claimed = set(indices.values())
     for name, label in required.items():
-        if name not in header:
-            raise ValueError(f"{location}, column {label!r}: missing required column")
+        if name in indices:
+            continue
+        matches = [index for index, field in enumerate(header) if field.casefold() == name.casefold()]
+        if not matches:
+            raise ValueError(f"{location}, column {label!r}: missing required column; add or rename a header")
+        if len(matches) != 1 or matches[0] in claimed:
+            raise ValueError(
+                f"{location}, column {label!r}: ambiguous header; use distinct column names and exact spelling "
+                "in the CSV headers, margins and settings"
+            )
+        indices[name] = matches[0]
+        claimed.add(matches[0])
+    return indices
 
 
 def _positive_csv_number(text: str, location: str) -> float:
@@ -97,7 +146,7 @@ def _positive_csv_number(text: str, location: str) -> float:
     except ValueError:
         value = math.nan
     if not math.isfinite(value) or value <= 0:
-        raise ValueError(f"{location}: expected a finite positive number, with commas grouped in threes")
+        raise ValueError(f'{location}: enter a finite positive number, such as 1250 or "1,250"')
     return value
 
 
@@ -106,29 +155,25 @@ def read_margins(
 ) -> dict[str, dict[str, float]]:
     filename = "margins CSV"
     header_line, header, rows = read_csv(
-        path.read_bytes() if content is None else content, filename, fold_columns=fold_columns,
+        path.read_bytes() if content is None else content, filename, fold_columns=True,
     )
     location = f"{filename} line {header_line}"
     required = {name: name for name in ("factor", "level", "target")}
-    _require_columns(header, required, location)
-    for name in header:
-        if name not in required:
-            raise ValueError(f"{location}, column {name!r}: unexpected column")
+    indices = _column_indices(header, required, location)
     margins: dict[str, dict[str, float]] = {}
     for line, row in rows:
         location = f"{filename} line {line}"
-        record = dict(zip(header, row))
-        factor, level = record["factor"], record["level"]
+        factor, level = row[indices["factor"]], row[indices["level"]]
         if fold_columns:
             factor = factor.casefold()
         if not factor or factor in DESIGN_FIELDS:
             raise ValueError(f"{location}, column 'factor': expected a categorical column name")
         if not level:
-            raise ValueError(f"{location}, column 'level': expected a nonempty category")
+            raise ValueError(f"{location}, column 'level': enter a category label that matches the respondent data")
         levels = margins.setdefault(factor, {})
         if level in levels:
             raise ValueError(f"{location}, column 'level': duplicate margin for {factor} / {level}")
-        levels[level] = _positive_csv_number(record["target"], f"{location}, column 'target'")
+        levels[level] = _positive_csv_number(row[indices["target"]], f"{location}, column 'target'")
     return margins
 
 
@@ -142,15 +187,17 @@ def read_respondents(
         raise ValueError(f"{location}, column 'weight': reserved for calibrated weights")
     names = {"outcome": "outcome"} if outcomes is None else {name.casefold(): name for name in outcomes}
     categorical = ("stratum", "psu", *factors)
-    _require_columns(header, {**{name: name for name in (*categorical, "base_weight")}, **names}, location)
-    indices = {name: index for index, name in enumerate(header)}
+    required = {**{name: name for name in (*categorical, "base_weight")}, **names}
+    indices = _column_indices(header, required, location)
+    for name, index in indices.items():
+        header[index] = name
     base = indices["base_weight"]
     for line, row in rows:
         location = f"{filename} line {line}"
         row[base] = _positive_csv_number(row[base], f"{location}, column 'base_weight'")
         for name in categorical:
             if not row[indices[name]]:
-                raise ValueError(f"{location}, column {name!r}: expected a nonempty category")
+                raise ValueError(f"{location}, column {name!r}: enter a category label using the source data")
         for name, label in names.items():
             index = indices[name]
             value = row[index]

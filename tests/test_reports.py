@@ -84,6 +84,29 @@ def test_public_workbook_preserves_numeric_results_and_flags(tmp_path):
         assert all(value.isascii() for node in theme.iter() for value in node.attrib.values())
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "label"),
+    [
+        ("weighted_base", 1.6e308, "Weighted base"),
+        ("target", 1e-323, "Calibration totals"),
+        ("adjustment", 1.6e308, "Weight adjustment factors"),
+    ],
+)
+def test_reports_reject_weight_values_outside_the_xlsx_numeric_range(tmp_path, field, value, label):
+    rows = estimates()
+    calibration = {"factor": "age_group", "level": "18-24", "target": 125, "before": 140, "calibrated": 125}
+    metadata = {"calibration": [calibration]}
+    if field == "weighted_base":
+        rows[0][field] = value
+    elif field == "target":
+        calibration[field] = value
+    else:
+        metadata["weight_adjustments"] = {"max": value}
+    with pytest.raises(ValueError, match=rf"{label}.*XLSX numeric range.*weight units"):
+        write_reports(rows, metadata, tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_pdfs_preserve_suppression_and_board_fits_one_page(tmp_path):
     rows = estimates()
     rows += [

@@ -62,6 +62,9 @@ XLSX_HEADERS = (
     "Table ID", "Cell ID",
 )
 XLSX_WIDTHS = (24, 38, 13, 13, 13, 22, 11, 12, 12, 13, 17, 12, 16, 57)
+XLSX_MIN_POSITIVE = 2.2250738585072014e-308
+XLSX_MAX_NUMBER = 9.99999999999999e307
+XLSX_FIXED_DECIMALS = {"#,##0": 0, "#,##0.0": 1, "0.000": 3}
 CrosstabTable = tuple[str, str, list[dict]]
 
 
@@ -84,6 +87,7 @@ def write_reports(
     if not data:
         raise ValueError("At least one estimate row is required to write reports.")
     _validate_label_lengths(data, metadata)
+    _validate_xlsx_weight_ranges(data, metadata)
     for row in data:
         if row["status"] not in STATUS:
             raise ValueError(f"Unknown estimate status {row['status']!r}.")
@@ -246,6 +250,13 @@ def _format(value, spec: str, suffix: str = "") -> str:
     return f"{value:{spec}}{suffix}" if value is not None else "-"
 
 
+def _use_scientific(value: float | None, decimals: int) -> bool:
+    if value is None:
+        return False
+    magnitude = abs(value)
+    return 0 < magnitude < 0.5 * 10 ** -decimals or magnitude >= 1e12
+
+
 def _reason(row: Mapping) -> str:
     reasons = row.get("reasons")
     if isinstance(reasons, str):
@@ -308,6 +319,23 @@ def _calibration(metadata: Mapping) -> Iterable[tuple]:
         )
 
 
+def _validate_xlsx_weight_ranges(rows: list[dict], metadata: Mapping) -> None:
+    weight_values = (
+        ("Weighted base", (row.get("weighted_base") for row in rows)),
+        ("Calibration totals", (value for row in _calibration(metadata) for value in row[2:5])),
+        ("Weight adjustment factors", (metadata.get("weight_adjustments") or {}).values()),
+    )
+    for label, values in weight_values:
+        if any(
+            value is not None and value != 0 and not XLSX_MIN_POSITIVE <= abs(value) <= XLSX_MAX_NUMBER
+            for value in map(_number, values)
+        ):
+            raise ValueError(
+                f"{label} outside the XLSX numeric range. Check the weight units in the input "
+                "and any population controls."
+            )
+
+
 def _fill(hex_color: str):
     return PatternFill("solid", fgColor=hex_color)
 
@@ -366,7 +394,11 @@ def _sheet_rows(sheet, data: Iterable[tuple], formats: Mapping, wrap: set[int], 
             cell.fill = _fill("FFFFFF" if row_number % 2 else PAPER)
             cell.alignment = Alignment(vertical="center", wrap_text=column in wrap)
             if column in formats:
-                cell.number_format = formats[column]
+                fixed_format = formats[column]
+                decimals = XLSX_FIXED_DECIMALS.get(fixed_format)
+                cell.number_format = (
+                    "0.00E+00" if decimals is not None and _use_scientific(value, decimals) else fixed_format
+                )
         lines = max(
             (_sheet_text_lines(str(values[column - 1]), width) for column, width in text_widths.items()),
             default=1,
@@ -592,7 +624,8 @@ def _crosstab_intro(metadata: Mapping) -> str:
 
 
 def _display_calibration_row(row: tuple) -> tuple:
-    return (*row[:2], *(_format(value, ",.1f") for value in row[2:5]), _format(row[5], ".1e"))
+    totals = (_format(value, ".2e" if _use_scientific(value, 1) else ",.1f") for value in row[2:5])
+    return (*row[:2], *totals, _format(row[5], ".1e"))
 
 
 def _write_crosstabs(tables: list[CrosstabTable], metadata: Mapping, path: Path):

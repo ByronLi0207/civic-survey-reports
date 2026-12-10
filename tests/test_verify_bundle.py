@@ -95,6 +95,43 @@ def test_verifier_finds_chart_caption_after_an_identically_titled_report(tmp_pat
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize(
+    ("weight", "population", "display"), [(8e299, 1.6e300, "1.60e+300"), (5e-101, 1e-100, "1.00e-100")],
+)
+def test_calibration_totals_use_compact_numbers_and_verify(tmp_path, weight, population, display):
+    respondents = tmp_path / "respondents.csv"
+    respondents.write_text(
+        "stratum,psu,base_weight,outcome,service_area\n"
+        f"Pilot,Block A,{weight},0,North\nPilot,Block B,{weight},1,North\n",
+        encoding="utf-8",
+    )
+    margins = tmp_path / "margins.csv"
+    margins.write_text(f"factor,level,target\nservice_area,North,{population}\n", encoding="utf-8")
+    settings = json.loads((EXAMPLES / "report.json").read_text(encoding="utf-8"))
+    settings["domains"] = ["service_area"]
+    config = tmp_path / "settings.json"
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    bundle = tmp_path / "output"
+
+    assert main([
+        "run", "--input", str(respondents), "--margins", str(margins),
+        "--config", str(config), "--output", str(bundle),
+    ]) == 0
+    assert (bundle / "crosstabs.html").read_text(encoding="utf-8").count(f">{display}<") == 3
+    pdf = PdfReader(bundle / "crosstabs.pdf")
+    assert sum(page.extract_text().count(display) for page in pdf.pages) == 3
+    book = load_workbook(bundle / "crosstabs.xlsx")
+    try:
+        for cell in book["Calibration"]["C5:E5"][0]:
+            assert cell.value == pytest.approx(population, rel=1e-12, abs=0)
+            assert cell.number_format == "0.00E+00"
+        assert book["Crosstabs"]["K5"].number_format == "0.00E+00"
+    finally:
+        book.close()
+    result = _verify(bundle)
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("field", ["domain", "estimate", "lower", "upper"])
 def test_verifier_rejects_drift_in_visible_board_chart_rows(bundle, tmp_path, field):
     assert _verify(bundle).returncode == 0

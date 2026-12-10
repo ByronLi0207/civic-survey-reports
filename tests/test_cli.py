@@ -18,10 +18,10 @@ from surveykit.cli import main
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
-def call_custom(output, *, config=None):
+def call_custom(output, *, config=None, respondents=None, margins=None):
     return main([
-        "run", "--input", str(EXAMPLES / "quarter.csv"),
-        "--margins", str(EXAMPLES / "margins.csv"),
+        "run", "--input", str(respondents or EXAMPLES / "quarter.csv"),
+        "--margins", str(margins or EXAMPLES / "margins.csv"),
         "--config", str(config or EXAMPLES / "report.json"),
         "--output", str(output),
     ])
@@ -53,6 +53,75 @@ def test_custom_input_emits_complete_linked_bundle(tmp_path):
     assert float(rows[0]["estimate"]) > 0
     held = [row for row in rows if row["status"] != "publishable"]
     assert held and all(not row["estimate"] and not row["margin_of_error"] for row in held)
+
+
+def test_custom_input_accepts_spreadsheet_headers_and_named_extra_columns(tmp_path):
+    clean = (EXAMPLES / "quarter.csv").read_text(encoding="utf-8")
+    header, rows = clean.split("\n", 1)
+    respondents = tmp_path / "respondents.csv"
+    dirty_header = ",".join(f" {name.upper()} " for name in header.split(","))
+    dirty_rows = rows.replace("S1,P1,78,", 'S1,P1,"1,078",', 1).splitlines()
+    dirty_rows[0] = dirty_rows[0].replace(",1,", ",,", 1)
+    respondent_lines = [f"{dirty_header},Collection channel", ""]
+    respondent_lines.extend(f"{row},phone" for row in dirty_rows)
+    respondents.write_bytes("\r\n".join(respondent_lines).encode("utf-8-sig"))
+    margins = tmp_path / "controls.csv"
+    margins.write_bytes((
+        'FACTOR, Level , TARGET ,Source notes\r\n'
+        'age_group,18-39,"4,000",Staff estimate\r\n\r\n'
+        'age_group,40+,"6,000",\r\nsex,Female,"5,200",\r\nsex,Male,"4,800",\r\n'
+    ).encode("utf-8-sig"))
+    settings = tmp_path / "report.json"
+    settings.write_text(
+        (EXAMPLES / "report.json").read_text(encoding="utf-8").replace('"service_area"', '"Service_Area"'),
+        encoding="utf-8",
+    )
+
+    bundle = tmp_path / "quarter"
+    assert call_custom(bundle, config=settings, respondents=respondents, margins=margins) == 0
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["inputs"]["respondents"]["rows"] == len(dirty_rows)
+    assert manifest["analysis"]["domains"][-1] == ["Service_Area"]
+    with (bundle / "estimates.csv").open(newline="", encoding="utf-8") as stream:
+        assert next(csv.DictReader(stream))["n"] == str(sum(bool(row.split(",")[-2]) for row in dirty_rows))
+
+
+@pytest.mark.parametrize(
+    "content, expected",
+    [
+        (
+            b"Stratum,STRATUM,psu,base_weight,outcome\r\nS1,S1,P1,10,1\r\n",
+            "line 1, column 'stratum': ambiguous header",
+        ),
+        (
+            b"stratum,psu,base_weight,outcome\r\nS1,P1,10,1\r\nS1,P2,10,\xe9\r\n",
+            "line 3, text column 10: invalid UTF-8; export the file as UTF-8 CSV",
+        ),
+        (
+            b'stratum,psu,base_weight,outcome,note\r\nS1,P1,10,1,"first\r\nline"\r\n\r\n'
+            b'S1,P2,"1,020"x,1,bad\r\n',
+            "line 5, column 3: malformed CSV record",
+        ),
+        (
+            b'stratum,psu,base_weight,outcome,note\r\nS1,P1,10,1,"first\r\nline"\r\n\r\n'
+            b'S1,P2,10,1,"unclosed\r\n',
+            "line 5, column 5: malformed CSV record",
+        ),
+        (
+            b'stratum,psu,base_weight,outcome,age_group,sex,service_area\r\n'
+            b'S1,P1,10,1,18-39,Male,Main\r\n\r\nS1,P2,10,1,,Female,Main\r\n',
+            "line 4, column 'age_group': enter a category label",
+        ),
+    ],
+)
+def test_custom_input_reports_spreadsheet_error_location(tmp_path, capsys, content, expected):
+    respondents = tmp_path / "respondents.csv"
+    respondents.write_bytes(content)
+    bundle = tmp_path / "quarter"
+
+    assert call_custom(bundle, respondents=respondents) == 2
+    assert f"respondents CSV {expected}" in capsys.readouterr().err
+    assert not bundle.exists()
 
 
 def test_existing_output_and_bad_config_are_safe(tmp_path, capsys):
@@ -101,6 +170,19 @@ def test_bad_margins_reject_duplicate_instead_of_overwriting(tmp_path):
     margins.write_text("factor,level,target\nage,Adult,100\nage,Adult,110\n")
     with pytest.raises(ValueError, match="duplicate margin"):
         read_margins(margins)
+
+
+def test_mismatched_margin_totals_name_both_factors_and_the_target_column(tmp_path, capsys):
+    controls = tmp_path / "controls.csv"
+    controls.write_text("factor,level,target\nage_group,18-39,4000\nage_group,40+,6000\nsex,Female,5200\n")
+    output = tmp_path / "quarter"
+
+    assert call_custom(output, margins=controls) == 2
+    error = capsys.readouterr().err
+    assert "'age_group' totals 10000" in error
+    assert "'sex' totals 5200" in error
+    assert "'target' column" in error
+    assert not output.exists()
 
 
 def test_chart_setting_resolves_raw_table_and_rejects_unknown_table(tmp_path, capsys):

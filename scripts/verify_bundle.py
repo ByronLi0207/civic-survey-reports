@@ -613,7 +613,9 @@ def verify_html_content(
     if report.get("calibration"):
         tables.append(_expected_table(None, "Calibration to population totals", CALIBRATION_HEADERS, (
             (margin["factor"].replace("_", " ").capitalize(), margin["level"],
-             *(f"{margin[field]:,.1f}" for field in ("before", "target", "after")), f"{margin['relative_error']:.1e}")
+             *(f"{value:.2e}" if 0 < abs(value) < 0.05 or abs(value) >= 1e12 else f"{value:,.1f}"
+               for value in (margin[field] for field in ("before", "target", "after"))),
+             f"{margin['relative_error']:.1e}")
             for margin in report["calibration"]
         )))
     _verify_html(bundle / "crosstabs.html", f"Survey crosstabs - {title}", "board-summary.html", crosstabs, tables)

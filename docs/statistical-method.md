@@ -111,8 +111,8 @@ Rscript --vanilla tests/fixtures/regenerate-r-survey.R
 
 With the official Washington inputs already cached, the optional full-run
 reference checks the 2024 analysis against R survey without network access.
-To produce release evidence, use the pinned Ubuntu reference environment
-and pass the release manifest and evidence path. [Regeneration instructions](../CONTRIBUTING.md#regenerate-the-washington-release)
+The [Washington CI job](../.github/workflows/ci.yml) shows the pinned Ubuntu
+reference environment and the commands that write release evidence.
 
 ```sh
 uv run --offline --locked --python 3.13 python tests/reference/check_washington.py --cache .survey-cache

@@ -90,10 +90,13 @@ class Estimate:
 
 
 def _positive_number(value):
-    return (
-        isinstance(value, Real) and not isinstance(value, (bool, np.bool_))
-        and isfinite(value) and value > 0
-    )
+    try:
+        return (
+            isinstance(value, Real) and not isinstance(value, (bool, np.bool_))
+            and isfinite(value) and value > 0
+        )
+    except OverflowError:
+        return False
 
 
 def _check_positive_integer(value, name):
@@ -139,8 +142,12 @@ def _weights(values, name):
         weights = pd.to_numeric(values).to_numpy(dtype=float, na_value=np.nan)
     except (ValueError, TypeError, OverflowError) as exc:
         raise ValueError(f"{name} must contain finite positive weights.") from exc
-    if not np.all(np.isfinite(weights) & (weights > 0)) or not np.isfinite(weights.sum()):
-        raise ValueError(f"{name} must contain finite positive weights with a finite total.")
+    if not np.all(np.isfinite(weights) & (weights > 0)):
+        raise ValueError(f"{name} must contain finite positive weights.")
+    with np.errstate(over="ignore"):
+        total = weights.sum()
+    if not np.isfinite(total):
+        raise ValueError(f"Column {name!r} has a total outside the numeric range. Check the weight units.")
     return weights
 
 
@@ -152,7 +159,8 @@ def _margin_arrays(data, margins):
         raise ValueError("Margin factors must be nonblank column names.")
     _check_columns(data, margins)
     arrays = {}
-    common_total = None
+    previous_total = None
+    previous_factor = None
     for factor, targets in margins.items():
         if not isinstance(targets, Mapping) or not targets:
             raise ValueError(f"{factor} must have at least one population level.")
@@ -161,12 +169,20 @@ def _margin_arrays(data, margins):
         if not all(_positive_number(target) for target in targets.values()):
             raise ValueError(f"{factor} population targets must be finite positive numbers.")
         target_values = np.array(list(targets.values()), dtype=float)
-        total = target_values.sum()
+        with np.errstate(over="ignore"):
+            total = target_values.sum()
         if not np.isfinite(total):
-            raise ValueError(f"{factor} population targets must have a finite total.")
-        if common_total is not None and not isclose(total, common_total, rel_tol=1e-12):
-            raise ValueError("All margins must sum to the same population total.")
-        common_total = total
+            raise ValueError(
+                f"Column 'target' for factor {factor!r} has a total outside the numeric range. "
+                "Check the population units."
+            )
+        if previous_total is not None and not isclose(total, previous_total, rel_tol=1e-12):
+            raise ValueError(
+                "All margins must sum to the same population total. "
+                f"{previous_factor!r} totals {previous_total:.15g} and {factor!r} totals {total:.15g}. "
+                "Check for missing levels or incorrect values in the 'target' column of the margins CSV."
+            )
+        previous_total, previous_factor = total, factor
         values = _labels(data[factor], factor)
         sample_levels = set(values)
         unsupported = set(targets).difference(sample_levels)
@@ -203,12 +219,15 @@ def rake(
 
     weights = base_weights.copy()
     for iteration in range(1, max_iterations + 1):
-        for codes, target in controls.values():
+        for factor, (codes, target) in controls.items():
             observed = _totals(codes, weights, len(target))
             with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
                 weights = weights * (target / observed)[codes]
             if not np.all(np.isfinite(weights) & (weights > 0)):
-                raise ValueError("Raking produced invalid weights. Check control totals and support.")
+                raise ValueError(
+                    f"Raking factor {factor!r} produced weights outside the numeric range. "
+                    "Check the units in column 'base_weight' and margins column 'target'."
+                )
         residuals = {
             factor: np.abs(_totals(codes, weights, len(target)) - target) / target
             for factor, (codes, target) in controls.items()
@@ -256,14 +275,17 @@ class _Design:
         psu_stratum, stratum_names = pd.factorize(pairs.get_level_values(0), sort=False)
         psus_per_stratum = np.bincount(psu_stratum)
         regular = psus_per_stratum > 1
+        if not regular.any():
+            raise ValueError(
+                "Variance estimation needs at least one stratum with two or more sampled PSUs. "
+                "Check the stratum and psu columns against the sample design."
+            )
         if not regular.all() and lonely_psu == "fail":
             names = ", ".join(str(name) for name in stratum_names[~regular][:8])
             raise ValueError(
                 f"Only one PSU in design stratum or strata: {names}. "
                 "Verify the design or explicitly use lonely_psu='average'."
             )
-        if not regular.any():
-            raise ValueError("At least one stratum with two or more PSUs is required for variance.")
         scale = np.zeros(len(psus_per_stratum))
         scale[regular] = psus_per_stratum[regular] / (psus_per_stratum[regular] - 1)
         return cls(

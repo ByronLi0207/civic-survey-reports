@@ -14,7 +14,7 @@ Cite the public data sources listed in [data-sources.md](data-sources.md).
 
 ## Project overview
 
-Calibrate survey weights and report one binary question from one survey wave, with design-based crosstabs and a one-page brief for the board.
+Calibrate survey weights and produce design-based crosstabs for one or more binary questions from one survey wave. The one-page board brief covers the first outcome.
 
 [Board brief PDF](../deliverables/demo/board-summary.pdf) · [Analyst workbook XLSX](../deliverables/demo/crosstabs.xlsx) · [Board brief HTML](../deliverables/demo/board-summary.html)
 

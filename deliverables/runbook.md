@@ -1,16 +1,18 @@
 # Analyst runbook
 
-Each run produces a report for one binary question and one survey wave. Keep the input files for each wave in a protected location with access appropriate for the respondent data.
+Use `run` for one binary question and `run-wave` for several questions from the same wave. Keep the input files for each wave in a protected location with access appropriate for the respondent data.
 
 ## 1. Prepare the survey files
 
 | File | Required contents |
 | --- | --- |
-| Respondents CSV | `stratum` and `psu` as text identifiers, `base_weight` as a positive numeric weight, and `outcome` as 0, 1 or an empty field. Include a column for each control and reporting dimension. Use one row per sampled record and preserve the nested design. |
-| Controls CSV | For raking, provide `factor,level,target`. Supply one row for each level of each control with a positive target. Every control factor's totals must add to the same population total. Survey and control labels are case-sensitive. |
+| Respondents CSV | `stratum` and `psu` as text identifiers, `base_weight` as a positive numeric weight, and each outcome as 0, 1 or an empty field. Name the outcome column `outcome` for `run`. Include a column for each control and reporting dimension. Use one row per sampled record and preserve the nested design. |
+| Controls CSV | For raking, provide `factor,level,target`. Supply one row for each level of each control with a positive target. Every control factor's totals must add to the same population total. Category values are case-sensitive. |
 | Report settings JSON | Supply `title`, `population`, `period`, `survey_source` and an explicit `disclosure` choice. Set `margins_source` for raking. Optional settings include `weighting`, `weights_source`, `domains`, `chart_table`, `lonely_psu`, `reliability`, `release_profile`, `analysis_notes`, and `board_note`. |
 
-Use UTF-8 CSVs with a header. Give missing categorical labels an explicit level when you intend to include them. Match all calibration levels to controls and preserve missing outcome records. Each cluster ID is nested within its stratum, so repeated PSU labels in different strata are allowed.
+Use UTF-8 CSVs with a header. Quote numbers with thousands separators, such as `"1,250"`. Named unused columns can stay in the files. For `run`, match the factor names in the settings and controls. Give missing categorical labels an explicit level when you intend to include them. Match all calibration levels to controls and preserve missing outcome records. Each cluster ID is nested within its stratum, so repeated PSU labels in different strata are allowed.
+
+For `run-wave`, list the binary outcome columns in `outcomes`. See the [bundled example](../README.md#report-several-outcomes-in-one-wave). The board brief covers the first outcome.
 
 Use unique keys in the report JSON, including nested objects. Displayed crosstab table, category and calibration labels can contain up to 240 characters. The limit covers joined labels in crossed tables. The board accepts titles, populations and reporting periods up to 160 characters and notes up to 325. Shorten a field if its measured wrapping exceeds the available space.
 

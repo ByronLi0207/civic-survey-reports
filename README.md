@@ -1,8 +1,8 @@
 # civic-survey-reports
 
-Weights a survey to known population totals and writes the tables a public-sector team needs from it: weighted percentages with confidence intervals for the whole sample and for each subgroup, with unreliable cells withheld and the reason stated.
+Weights a survey to known population totals and reports weighted percentages and confidence intervals for the full sample and each subgroup. It withholds unreliable estimates and gives the reason in standard reports.
 
-It handles one yes/no outcome per run, for example the share of adults reporting fair or poor health.
+Use `run` for one yes/no outcome, such as fair or poor self-rated health. Use `run-wave` for several outcomes from the same survey wave.
 
 ![Crosstabs page for the bundled example: for each group, the valid responses, the weighted estimate, its margin of error and confidence interval, and whether the cell is published.](docs/crosstabs-example.png)
 
@@ -13,7 +13,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 ```sh
 git clone https://github.com/ByronLi0207/civic-survey-reports.git
 cd civic-survey-reports
-uv run --python 3.13 civic-survey run \
+uv run --locked --python 3.13 civic-survey run \
   --input examples/quarter.csv --margins examples/margins.csv \
   --config examples/report.json --output output/quarter
 ```
@@ -22,60 +22,63 @@ uv run --python 3.13 civic-survey run \
 Processed 96 respondents. Released 6/11 cells. Calibration residual 3.52e-10.
 ```
 
-followed by the list of files written. The example data are simulated.
+The command also lists the files it writes. The example data are simulated. Choose a new output directory on each run.
 
 ## Report several outcomes in one wave
 
-List the outcome columns under `outcomes` in the settings file. The weights are raked once and every table covers each outcome.
-
 ```sh
-uv run --python 3.13 civic-survey run-wave \
+uv run --locked --python 3.13 civic-survey run-wave \
   --input examples/wave.csv --margins examples/wave-margins.csv \
-  --config examples/wave.json --output wave
+  --config examples/wave.json --output output/wave
 ```
 
 ```text
 Processed 32 respondents. Released 6/6 cells across 2 outcomes. Calibration residual 1.30e-16.
-  wave/board-summary.html
-  wave/board-summary.pdf
-  wave/crosstabs.html
-  wave/crosstabs.pdf
-  wave/crosstabs.xlsx
-  wave/estimates.csv
-  wave/manifest.json
+  output/wave/board-summary.html
+  output/wave/board-summary.pdf
+  output/wave/crosstabs.html
+  output/wave/crosstabs.pdf
+  output/wave/crosstabs.xlsx
+  output/wave/estimates.csv
+  output/wave/manifest.json
 ```
 
-List the binary columns in `outcomes` in the settings file. Calibration uses the whole sample once, and each estimate uses the nonblank responses for its outcome. The crosstabs, workbook and CSV include every outcome. The board brief uses the first outcome.
+List the binary columns in `outcomes` in the settings file. Calibration uses the whole sample once. Each estimate uses the nonblank responses for its outcome. The crosstabs, workbook and CSV include every outcome. The board brief uses the first outcome.
 
 ## Input
 
-The respondent file has one row per person, with the design columns and the variables to tabulate:
+The respondent CSV has one row per person. Include the design columns and the columns used in the report.
 
 ```csv
 stratum,psu,base_weight,age_group,sex,outcome,service_area
 S1,P1,78,18-39,Male,1,Small service area
 S1,P1,82,40+,Female,0,Main service area
+S1,P2,83,18-39,Female,,Main service area
+S1,P2,86,40+,Male,1,Main service area
 ```
 
-The margins file gives the population total for each level of each weighting variable:
+The margins CSV lists a positive target for each level of each weighting factor. Every factor must add up to the same population total.
 
 ```csv
 factor,level,target
 age_group,18-39,4000
 age_group,40+,6000
 sex,Female,5200
+sex,Male,4800
 ```
 
-The settings file names the report, lists the groups to tabulate and sets the release policy. See [examples/report.json](examples/report.json).
+Use UTF-8 CSVs and quote numbers containing thousands commas. Named extra columns are allowed. Leave missing outcomes blank and fill in design and required category fields. Keep category labels consistent across files.
+
+The settings file names the report, lists the groups to tabulate and sets the release policy. These CSVs work with [examples/report.json](examples/report.json). Their sample is too small to release estimates.
 
 ## Output
 
 | File | Contents |
 | --- | --- |
-| `crosstabs.html`, `crosstabs.pdf`, `crosstabs.xlsx` | every estimate with its sample size, margin of error and interval; the workbook also shows the weighting targets and what was achieved |
-| `estimates.csv` | the same numbers, one row per cell |
-| `board-summary.html`, `board-summary.pdf` | a one-page summary with the headline estimate and one breakdown |
-| `manifest.json` | the inputs, settings and a checksum of every file |
+| `crosstabs.html`, `crosstabs.pdf`, `crosstabs.xlsx` | released estimates and intervals, with a status for each cell. The standard workbook also shows calibration results when raking. |
+| `estimates.csv` | published values and release statuses, one row per cell |
+| `board-summary.html`, `board-summary.pdf` | a one-page summary with the headline estimate and a selected breakdown when available |
+| `manifest.json` | report settings and checksums of the output files. Standard bundles also record input checksums. |
 
 ## Method
 
@@ -87,11 +90,11 @@ The estimator and its numerical checks against the R `survey` package are descri
 
 ## A real example
 
-`deliverables/demo/` holds the output for the 2024 Washington state sample of the CDC Behavioral Risk Factor Surveillance System, weighted to Census population estimates: 16.1% of adults reported fair or poor health (95% interval 15.6% to 16.6%, from 25,743 valid responses). `civic-survey demo` downloads the public files and rebuilds it. Details are in [docs/details.md](docs/details.md).
+`deliverables/demo/` holds the report for the 2024 Washington state sample of the CDC Behavioral Risk Factor Surveillance System. After weighting to Census population estimates, 16.1% of adults reported fair or poor health (95% interval 15.6% to 16.6%, from 25,743 valid responses). See [how to rebuild the demo](docs/details.md#run-the-public-case-study) from the public files.
 
 ## Limits
 
-- One binary outcome per run.
+- Outcomes must be binary.
 - Variance assumes the first-stage sample was drawn with replacement, with no finite population correction or replicate weights.
 - Weighting corrects the sample's composition on the chosen margins only. Coverage and nonresponse bias need separate thought.
 - Intervals are for single estimates. Comparing two groups needs a separate test.
