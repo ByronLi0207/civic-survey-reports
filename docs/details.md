@@ -79,7 +79,8 @@ List the binary columns in `outcomes` in the settings file. Calibration uses the
 ## Compare two survey waves
 
 From the repository root, run the preparation and `run-wave` commands below to
-create `output/transit/report-10` and `output/transit/report-11`.
+create `output/boarding/report-10` and `output/boarding/report-11` for both
+comparison formats.
 
 For other surveys, keep each `run-wave` or `run` bundle's original
 `manifest.json` and `estimates.csv` together. The command accepts format 4 and 5
@@ -88,61 +89,11 @@ group boundaries and methods before passing `--confirm-comparable`. Keep outcome
 labels and raw group keys consistent. For `run`, the report title is the
 outcome label.
 
-The [synthetic transit fieldwork](../examples/transit-fieldwork.csv) has 64
-interviews each for October and November 2026. Final weights represent rider
-trips. The example script keeps the ward and sampled shift keys. It codes waits
-over 15 minutes and service ratings of 4 or 5 as yes and leaves blank answers
-blank.
-
-```sh
-python3 examples/prepare_transit.py examples/transit-fieldwork.csv output/transit
-for month in 10 11; do
-  uv run --locked --python 3.13 civic-survey run-wave \
-    --input "output/transit/transit-2026-$month.csv" \
-    --config "output/transit/transit-2026-$month.json" \
-    --formats csv --output "output/transit/report-$month"
-done
-uv run --locked --python 3.13 civic-survey compare-waves \
-  --earlier output/transit/report-10 --later output/transit/report-11 \
-  --confirm-comparable --output output/transit/comparison.csv
-```
-
-```text
-Compared 6 of 10 cells across 2 outcomes.
-Wrote output/transit/comparison.csv.
-```
-
-Estimates and 95% confidence intervals are percentages. Change is later minus
-earlier, calculated before rounding the estimates.
-
-| Outcome | Group | October 2026 | November 2026 | Change (percentage points) |
-| --- | --- | --- | --- | ---: |
-| Waited more than 15 minutes | All respondents | 42.2 (21.9 to 62.6) | 28.6 (9.2 to 47.9) | -13.6 |
-| Waited more than 15 minutes | East | 35.3 (0.0 to 71.0) | Suppressed | |
-| Rated service 4 or 5 of 5 | All respondents | 60.6 (33.9 to 87.2) | 70.3 (41.6 to 99.0) | +9.8 |
-
-Use `--output output/transit/comparison.xlsx` for a filterable Excel workbook
-with group keys stored as text. Its Notes sheet lists each wave's period,
-confidence level, weighting method and screening settings. The UTF-8 CSV keeps
-those fields in each row and omits columns that would be entirely blank. Both
-files include the original cell ID and each wave's screening status. Change is
-blank when either estimate is screened out or absent. Use a design-based
-contrast for inference on the change.
-
-## Make a monthly comparison workbook
-
-Use `compare-waves --monthly-summary` with an `.xlsx` output to put a five-column
-table on the first sheet. Copy the table with its notes for an internal report.
-The wave columns show the estimate, confidence interval and valid response
-count when the estimate passed screening and the source report released the
-count. The change is descriptive. The Wave comparison sheet holds the original
-cell IDs and screening status. Notes holds the wave settings.
-
 The [synthetic boarding interviews](../examples/boarding-interviews.csv) have
-240 rows across two months. Wards are sampled separately using route shifts.
-The script keeps ward codes such as `02` and uses the supplied rider-trip weights.
-It marks waits over 15 minutes and ratings of 4 or 5 as yes, and keeps blank
-answers blank.
+240 rows across October and November 2026. Wards are sampled separately using
+route shifts. The script keeps ward codes such as `02` and uses the supplied
+rider-trip weights. It marks waits over 15 minutes and ratings of 4 or 5 as yes,
+and keeps blank answers blank.
 
 ```sh
 python3 examples/prepare_transit.py examples/boarding-interviews.csv output/boarding --stratify-by-ward
@@ -152,6 +103,40 @@ for month in 10 11; do
     --config "output/boarding/transit-2026-$month.json" \
     --formats csv --output "output/boarding/report-$month"
 done
+```
+
+```sh
+uv run --locked --python 3.13 civic-survey compare-waves \
+  --earlier output/boarding/report-10 --later output/boarding/report-11 \
+  --confirm-comparable --output output/boarding/comparison.csv
+```
+
+```text
+Compared 5 of 6 cells across 2 outcomes.
+Wrote output/boarding/comparison.csv.
+```
+
+The UTF-8 CSV includes the original cell ID, each wave's screening status and
+its settings. It omits columns that would be entirely blank. For example, the
+service rating row with cell ID `[["ward"],["01"]]` has `Suppressed` for November
+and a blank change. Change is blank when either estimate is screened out or
+absent. Use a design-based contrast for inference on the change.
+
+## Make a monthly comparison workbook
+
+Follow the [boarding interview setup](#compare-two-survey-waves) to create
+`output/boarding/report-10` and `output/boarding/report-11`.
+
+Use `compare-waves --monthly-summary` with an `.xlsx` output to put a five-column
+table on the first sheet. Copy the table with its population and notes for an
+internal report. The wave columns show the estimate, confidence interval and
+valid response count when the estimate passed screening and the source report
+released the count. The change is descriptive. The filterable Wave comparison
+sheet keeps group keys as text and includes the original cell IDs and screening
+statuses. Notes lists source reports and each wave's settings. Omit
+`--monthly-summary` to export only Wave comparison and Notes.
+
+```sh
 uv run --locked --python 3.13 civic-survey compare-waves \
   --earlier output/boarding/report-10 --later output/boarding/report-11 \
   --confirm-comparable --monthly-summary --output output/boarding/comparison.xlsx
@@ -162,8 +147,9 @@ Compared 5 of 6 cells across 2 outcomes.
 Wrote output/boarding/comparison.xlsx.
 ```
 
-These rows are from the first sheet. Estimates and 95% confidence intervals
-are percentages. Change is November minus October, calculated before rounding.
+The first sheet shows the population, rider trips on municipal buses. Estimates
+and 95% confidence intervals are percentages. Change is November minus October,
+calculated before rounding.
 
 | Outcome | Group | October 2026 | November 2026 | Change (percentage points) |
 | --- | --- | --- | --- | ---: |

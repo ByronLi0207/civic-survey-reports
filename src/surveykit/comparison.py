@@ -54,6 +54,7 @@ class Wave:
     outcomes: tuple[str, ...]
     cells: dict[tuple[str, str], Cell]
     source: str
+    population: str
 
 
 def _cell_id(value: str, table: str, tables: set[str], location: str) -> tuple[str, list[str]]:
@@ -218,14 +219,18 @@ def _read_wave(bundle: Path, *, xlsx: bool, monthly_summary: bool) -> Wave:
         (outcome, OVERALL_CELL_ID) not in cells for outcome in outcomes
     ):
         raise ValueError(f"{estimates}: cells do not match {path}. Use both files from the same wave export.")
-    source = ""
+    source = population = ""
     if monthly_summary:
         software = manifest.get("software")
         version = software.get("version") if isinstance(software, dict) else None
         version_label = f"version {version}" if isinstance(version, str) and version else "version unknown"
         source = f"{bundle.name or '.'} ({version_label})"
         _validate_excel_text(source, f"{path}, source name and version")
-    return Wave(period, confidence * 100, weighting, screening, outcomes, cells, source)
+        label = report.get("population")
+        if isinstance(label, str):
+            population = label.strip()
+            _validate_excel_text(population, f"{path}, field 'report.population'")
+    return Wave(period, confidence * 100, weighting, screening, outcomes, cells, source, population)
 
 
 def _summary_value(cell: Cell | None) -> str:
@@ -300,6 +305,7 @@ def compare_waves(earlier: Path, later: Path, output: Path, *, monthly_summary: 
             summary_rows.append((outcome, group, _summary_value(one), _summary_value(two), change))
 
     summary = None
+    sources = ""
     if monthly_summary:
         first_header, second_header = f"Earlier wave\n{first.period}", f"Later wave\n{second.period}"
         _validate_excel_text(first_header, f"{earlier / 'manifest.json'}, field 'report.period'")
@@ -308,12 +314,20 @@ def compare_waves(earlier: Path, later: Path, output: Path, *, monthly_summary: 
         if first.confidence != second.confidence:
             confidence = f"confidence intervals ({first.confidence:g}% earlier, {second.confidence:g}% later)"
         sources = f"Source reports: {first.source} and {second.source}. Each uses estimates.csv and manifest.json."
-        _validate_excel_text(sources, f"{output}, monthly summary source reports")
+        _validate_excel_text(sources, f"{output}, source reports")
+        if first.population and first.population == second.population:
+            population = f"Population — {first.population}"
+        else:
+            population = "\n".join(
+                f"{label} population — {wave.population}"
+                for label, wave in (("Earlier", first), ("Later", second)) if wave.population
+            )
+        _validate_excel_text(population, f"{output}, monthly summary population")
         summary = MonthlySummary(
             ("Outcome", "Group", first_header, second_header, "Change (percentage points)"),
             f"Estimates and {confidence} are percentages. Change is later minus earlier, "
             "calculated from unrounded estimates.",
-            sources,
+            population,
             summary_rows,
         )
 
@@ -327,7 +341,7 @@ def compare_waves(earlier: Path, later: Path, output: Path, *, monthly_summary: 
                 ("Weighting method", first.weighting, second.weighting),
                 ("Screening settings", first.screening, second.screening),
             ]
-            write_comparison_workbook(stage, HEADERS, rows, methods, summary=summary)
+            write_comparison_workbook(stage, HEADERS, rows, methods, summary=summary, sources=sources)
         else:
             _write_comparison_csv(stage, rows, first, second)
         try:

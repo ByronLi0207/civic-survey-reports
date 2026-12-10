@@ -442,7 +442,7 @@ def _sheet_text_lines(text: str, width: float) -> int:
 class MonthlySummary:
     headers: tuple[str, ...]
     subtitle: str
-    sources: str
+    population: str
     rows: list[tuple]
 
 
@@ -456,7 +456,9 @@ def _write_monthly_summary(workbook: Workbook, summary: MonthlySummary) -> None:
         "Changes are descriptive. See Wave comparison for cell IDs and Notes for wave settings."
     )
     digit_width = pdfmetrics.stringWidth("0", _font_name(), 11)
-    for row, value in ((3, note), (4, summary.sources)):
+    for row, value in ((3, note), (4, summary.population)):
+        if not value:
+            continue
         sheet.merge_cells(start_row=row, start_column=1, end_row=row, end_column=5)
         cell = _store_cell(sheet, row, 1, value)
         cell.font = Font(name="Calibri", size=11, color=INK)
@@ -478,7 +480,7 @@ def _write_monthly_summary(workbook: Workbook, summary: MonthlySummary) -> None:
 
 def write_comparison_workbook(
     path: Path, headers: tuple[str, ...], rows: list[tuple], methods: list[tuple], *,
-    summary: MonthlySummary | None = None,
+    summary: MonthlySummary | None = None, sources: str = "",
 ) -> None:
     workbook = Workbook()
     workbook.properties.creator = PRODUCT
@@ -503,7 +505,12 @@ def write_comparison_workbook(
     tab.freeze_panes = "D5"
 
     notes = workbook.create_sheet("Notes")
-    _sheet_heading(notes, "Wave methods", "Settings from the two source report manifests.", (25, 58, 58))
+    notes_widths = (25, 58, 58)
+    _sheet_heading(notes, "Wave methods", sources or "Settings from the two source report manifests.", notes_widths)
+    if sources:
+        digit_width = pdfmetrics.stringWidth("0", _font_name(), 11)
+        lines = _sheet_text_lines(sources, (sum(notes_widths) - 6) * digit_width)
+        notes.row_dimensions[2].height = min(400, max(28, 15 * lines + 8))
     _sheet_header(notes, ("Method", "Earlier", "Later"))
     _sheet_rows(notes, methods, {2: "0.0", 3: "0.0"}, {1, 2, 3})
     if summary is not None:

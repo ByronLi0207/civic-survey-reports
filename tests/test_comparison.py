@@ -203,7 +203,7 @@ def test_monthly_summary_is_a_copyable_first_sheet(waves, tmp_path, capsys):
         assert sheet.freeze_panes == "C7"
         assert "95%" in sheet["A2"].value and "unrounded estimates" in sheet["A2"].value
         assert "Valid n" in sheet["A3"].value and "descriptive" in sheet["A3"].value
-        assert all(label in sheet["A4"].value for label in ("earlier", "later", "estimates.csv", "manifest.json", "version"))
+        assert sheet["A4"].value == "Population — Illustrative transit riders"
         rows = {(row[0].value, row[1].value): row for row in sheet.iter_rows(min_row=7)}
         wait = rows[WAIT, "01"]
         assert wait[1].data_type == "s"
@@ -217,7 +217,9 @@ def test_monthly_summary_is_a_copyable_first_sheet(waves, tmp_path, capsys):
         assert rows[WAIT, "04"][2].value == "Not in this wave"
         assert all(rows[key][4].value is None for key in ((WAIT, "02"), (SERVICE, "02"), (WAIT, "04")))
         assert [cell.value for cell in workbook["Wave comparison"][4]] == WORKBOOK_HEADERS
-        assert workbook["Notes"].max_column == 3
+        notes = workbook["Notes"]
+        assert notes.max_column == 3
+        assert all(label in notes["A2"].value for label in ("earlier", "later", "estimates.csv", "manifest.json", "version"))
     finally:
         workbook.close()
 
@@ -235,18 +237,28 @@ def test_monthly_summary_keeps_tables_with_the_same_group_keys_distinct(tmp_path
         workbook.close()
 
 
-def test_monthly_summary_labels_each_confidence_level_when_they_differ(waves, tmp_path):
+@pytest.mark.parametrize("earlier_population", [None, "Morning riders"])
+def test_monthly_summary_identifies_wave_settings_when_they_differ(waves, tmp_path, earlier_population):
     manifest = waves[0] / "manifest.json"
     metadata = json.loads(manifest.read_text(encoding="utf-8"))
     metadata["analysis"]["confidence_level"] = 0.90
     del metadata["software"]
+    if earlier_population is None:
+        del metadata["report"]["population"]
+    else:
+        metadata["report"]["population"] = earlier_population
     manifest.write_text(json.dumps(metadata), encoding="utf-8")
     output = tmp_path / "comparison.xlsx"
     assert main([*compare_args(waves, output), "--monthly-summary"]) == 0
     workbook = load_workbook(output)
     try:
         assert "90% earlier, 95% later" in workbook.active["A2"].value
-        assert "earlier (version unknown)" in workbook.active["A4"].value
+        assert "earlier (version unknown)" in workbook["Notes"]["A2"].value
+        population = workbook.active["A4"].value
+        if earlier_population is None:
+            assert population == "Later population — Illustrative transit riders"
+        else:
+            assert population == "Earlier population — Morning riders\nLater population — Illustrative transit riders"
     finally:
         workbook.close()
 
