@@ -16,6 +16,7 @@ from openpyxl import load_workbook
 from pypdf import PdfReader
 
 from surveykit.cli import spreadsheet_text
+from surveykit.reports import calibration_factor_labels
 from surveykit.statistics import OVERALL_CELL_ID, OVERALL_TABLE_ID, cell_identity, table_identity
 
 
@@ -182,15 +183,24 @@ def verify_calibration(workbook, manifest: dict) -> None:
     contents = list(sheet.iter_rows(min_row=4, max_col=6, values_only=True))
     if sheet.max_column != 6 or len(contents) != len(margins) + 5 or contents[0] != CALIBRATION_HEADERS:
         raise ValueError("Calibration sheet structure or row count differs from the manifest")
-    for actual, margin in zip(contents[1:], margins):
-        label = (margin["factor"].replace("_", " ").capitalize(), margin["level"])
-        values = (margin["before"], margin["target"], margin["after"], margin["relative_error"])
-        if (
-            actual[:2] != label
-            or not all(_numeric_matches(a, b) for a, b in zip(actual[2:], values))
-            or not _numeric_matches(margin.get("calibrated", margin["after"]), margin["after"])
-        ):
-            raise ValueError(f"Calibration sheet differs from the manifest for {label[0]} / {label[1]}")
+    labels = calibration_factor_labels(margins)
+    for row_number, (actual, margin) in enumerate(zip(contents[1:], margins), 5):
+        values = (
+            labels[margin["factor"]], margin["level"], margin["before"], margin["target"],
+            margin["after"], margin["relative_error"],
+        )
+        for index, (column, value, expected) in enumerate(zip(CALIBRATION_HEADERS, actual, values)):
+            matches = value == expected if index < 2 else _numeric_matches(value, expected)
+            if not matches:
+                raise ValueError(
+                    f"Calibration sheet in crosstabs.xlsx, row {row_number}, column {column!r}: "
+                    f"expected {expected!r} from the manifest. Export the bundle again."
+                )
+        if not _numeric_matches(margin.get("calibrated", margin["after"]), margin["after"]):
+            raise ValueError(
+                f"manifest.json, report.calibration row {row_number - 4}, field 'calibrated': "
+                "does not match 'after'. Export the bundle again."
+            )
 
     blank, marker, headers, quantiles = contents[-4:]
     if (
@@ -364,12 +374,38 @@ def verify_pdf_content(
         raise ValueError("Board summary is not one page")
     text = board.pages[0].extract_text()
     board_text = compact(text)
+    crosstab_pages = [page.extract_text() for page in PdfReader(bundle / "crosstabs.pdf").pages]
+    if not board_text:
+        raise ValueError("board-summary.pdf has no readable text. Export again.")
+    if not crosstab_pages or not all(page.strip() for page in crosstab_pages):
+        raise ValueError("crosstabs.pdf has a missing or unreadable page. Export again.")
+    scope = None
+    if manifest["format_version"] >= 4:
+        from surveykit.reports import board_scope_lines
+
+        report = manifest["report"]
+        scope = compact(" ".join(board_scope_lines(report)))
+        if rows is None and scope + compact("Overall estimate") not in board_text:
+            raise ValueError("Board population or reporting period differs from the manifest")
+        legacy_scope = " / ".join(str(report[key]) for key in ("population", "period") if report.get(key))
+        expected_prefixes = {
+            compact(f"{label} {report['title']} {scope_text}")
+            for label in ("Survey crosstabs", "SURVEY CROSSTABS")
+            for scope_text in (scope, legacy_scope)
+        }
+        for number, page in enumerate(crosstab_pages, 1):
+            # Text is drawn in title, scope, page number, then body order.
+            prefix = ""
+            for line in page.splitlines():
+                if line.strip() == str(number) and prefix in expected_prefixes:
+                    break
+                prefix += compact(line)
+            else:
+                raise ValueError(
+                    f"crosstabs.pdf page {number}: population or reporting period differs from the manifest. "
+                    "Export the bundle again."
+                )
     if rows is None:
-        crosstabs = PdfReader(bundle / "crosstabs.pdf")
-        if not board_text:
-            raise ValueError("board-summary.pdf has no readable text. Export again.")
-        if not crosstabs.pages or not all(page.extract_text().strip() for page in crosstabs.pages):
-            raise ValueError("crosstabs.pdf has a missing or unreadable page. Export again.")
         if _confidential(manifest) and compact("Valid responses -") not in board_text:
             raise ValueError("Confidential board PDF exposes its valid response count")
         return
@@ -387,10 +423,8 @@ def verify_pdf_content(
     group_count = f"{withheld:,} of {len(subgroups):,} subgroup estimates withheld"
     if compact(headline) not in board_text or compact(group_count) not in board_text:
         raise ValueError("Board summary and CSV headline or subgroup counts differ")
-    if manifest["format_version"] >= 4:
-        from surveykit.reports import board_scope_lines
-
-        scope_and_headline = compact(" ".join((*board_scope_lines(manifest["report"]), headline)))
+    if scope is not None:
+        scope_and_headline = scope + compact(headline)
         if scope_and_headline not in board_text:
             raise ValueError("Board population or reporting period differs from the manifest")
         if outcomes:
@@ -403,8 +437,7 @@ def verify_pdf_content(
     if manifest["format_version"] >= 3:
         verify_board_chart(text, board_rows, display_labels[:len(board_rows)], manifest, group_count)
 
-    crosstabs = PdfReader(bundle / "crosstabs.pdf")
-    crosstabs_text = compact("".join(page.extract_text() for page in crosstabs.pages))
+    crosstabs_text = compact("".join(crosstab_pages))
     cursor = 0
     previous_table = None
     for row, (table, domain) in zip(rows, display_labels):
@@ -698,8 +731,9 @@ def verify_html_content(
         for table_id, series in groups.items()
     ]
     if report.get("calibration"):
+        labels = calibration_factor_labels(report["calibration"])
         tables.append(_expected_table(None, "Calibration to population totals", CALIBRATION_HEADERS, (
-            (margin["factor"].replace("_", " ").capitalize(), margin["level"],
+            (labels[margin["factor"]], margin["level"],
              *(f"{value:.2e}" if 0 < abs(value) < 0.05 or abs(value) >= 1e12 else f"{value:,.1f}"
                for value in (margin[field] for field in ("before", "target", "after"))),
              f"{margin['relative_error']:.1e}")

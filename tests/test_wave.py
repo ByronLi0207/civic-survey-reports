@@ -144,5 +144,5 @@ def test_wave_reports_csv_locations(tmp_path, capsys, source, old, new, line, co
     destination = tmp_path / "wave"
     assert main(wave_args(destination, **inputs)) == 2
     error = capsys.readouterr().err.casefold()
-    assert f"{source} csv line {line}, column '{column}'".casefold() in error
+    assert f"{source} CSV {inputs[source].name!r} line {line}, column {column!r}".casefold() in error
     assert not destination.exists()

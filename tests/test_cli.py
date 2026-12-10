@@ -189,7 +189,127 @@ def test_custom_input_reports_spreadsheet_error_location(tmp_path, capsys, conte
     bundle = tmp_path / "quarter"
 
     assert call_custom(bundle, respondents=respondents) == 2
-    assert f"respondents CSV {expected}" in capsys.readouterr().err
+    assert f"respondents CSV {respondents.name!r} {expected}" in capsys.readouterr().err
+    assert not bundle.exists()
+
+
+def test_run_rejects_psu_labels_that_differ_only_in_surrounding_space(tmp_path, capsys):
+    respondents = tmp_path / "psu.csv"
+    respondents.write_text((EXAMPLES / "quarter.csv").read_text().replace(",P1,", ',"P1 ",', 1))
+    bundle = tmp_path / "quarter"
+
+    assert call_custom(bundle, respondents=respondents) == 2
+    error = capsys.readouterr().err
+    assert "psu.csv' line 3, column 'psu'" in error
+    assert "'P1 '" in error and "'P1'" in error
+    assert "line 2" in error
+    assert "use identical labels for the same group and distinctly named labels for different groups" in error
+    assert not bundle.exists()
+
+
+def test_csv_preserves_text_labels_with_unambiguous_spaces(tmp_path):
+    from surveykit.cli import read_margins, read_respondents
+
+    respondents = (
+        b'stratum,psu,base_weight,outcome,service_area\n'
+        b'"S1 ","P1 ", 125 , 1.0 ," North "\n'
+        b'S2,P1,100,0," North "\n'
+    )
+    frame = read_respondents(respondents, factors=("service_area",))
+    assert frame[["stratum", "psu", "service_area"]].values.tolist() == [
+        ["S1 ", "P1 ", " North "], ["S2", "P1", " North "],
+    ]
+    margins = tmp_path / "margins.csv"
+    margins.write_text('factor,level,target\nservice_area," North ", 225 \n')
+    assert read_margins(margins) == {"service_area": {" North ": 225}}
+
+
+def test_confidential_run_rejects_spaced_variant_of_approved_label(tmp_path, capsys):
+    respondents = tmp_path / "allowed.csv"
+    respondents.write_text((EXAMPLES / "quarter.csv").read_text().replace(
+        "Small service area", '"Small service area "', 1,
+    ))
+    bundle = tmp_path / "quarter"
+
+    assert call_custom(bundle, config=EXAMPLES / "report-confidential.json", respondents=respondents) == 2
+    error = capsys.readouterr().err
+    assert "allowed.csv' line 2, column 'service_area'" in error
+    assert "match an approved_levels label exactly" in error
+    assert "Small service area" not in error
+    assert not bundle.exists()
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("1,250", 1250),
+    ("12,480", 12480),
+    ("123,456,789", 123456789),
+    ("1,250.5", 1250.5),
+    ("+1,250.5", 1250.5),
+])
+def test_csv_reads_grouped_weights_and_control_totals(tmp_path, text, expected):
+    from surveykit.cli import read_margins, read_respondents
+
+    respondents = f'stratum,psu,base_weight,outcome\nS1,P1,"{text}",1\n'.encode("ascii")
+    assert read_respondents(respondents)["base_weight"].tolist() == [expected]
+
+    margins = tmp_path / "margins.csv"
+    margins.write_text(f'factor,level,target\nservice_area,North,"{text}"\n', encoding="utf-8")
+    assert read_margins(margins) == {"service_area": {"North": expected}}
+
+
+@pytest.mark.parametrize("text", ["0,125", "01,250", "1,25", "12,34,567", "1,2500", "1234,567"])
+def test_run_rejects_invalid_weight_comma_grouping(tmp_path, capsys, text):
+    respondents = tmp_path / "comma.csv"
+    respondents.write_text((EXAMPLES / "quarter.csv").read_text().replace(",78,", f',"{text}",', 1))
+    bundle = tmp_path / "quarter"
+
+    assert main([
+        "run", "--input", str(respondents), "--config", str(EXAMPLES / "report-supplied.json"),
+        "--formats", "csv", "--output", str(bundle),
+    ]) == 2
+    error = capsys.readouterr().err
+    assert "comma.csv' line 2, column 'base_weight'" in error
+    assert "use a decimal point" in error
+    assert 'thousands commas as in "1,250"' in error
+    assert not bundle.exists()
+
+
+@pytest.mark.parametrize("value", ["1.0000000000000001", "1e-400"])
+def test_run_rejects_outcome_that_only_rounds_to_binary_value(tmp_path, capsys, value):
+    respondents = tmp_path / "outcome.csv"
+    respondents.write_text((EXAMPLES / "quarter.csv").read_text().replace(
+        ",0,Main service area", f",{value},Main service area", 1,
+    ))
+    bundle = tmp_path / "quarter"
+
+    assert call_custom(bundle, respondents=respondents) == 2
+    error = capsys.readouterr().err
+    assert "outcome.csv' line 3, column 'outcome'" in error
+    assert "enter exactly 0 or 1 or leave the field blank" in error
+    assert not bundle.exists()
+
+
+@pytest.mark.parametrize("low", ["3e-324", "1e-400"])
+def test_run_rejects_weights_too_small_for_reliable_floats(tmp_path, capsys, low):
+    respondents = tmp_path / "tiny.csv"
+    with respondents.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["stratum", "psu", "base_weight", "outcome"])
+        writer.writerows(("S1", f"P{i}", low if i < 40 else "7e-324", int(i >= 40)) for i in range(80))
+    settings = json.loads((EXAMPLES / "report-supplied.json").read_text())
+    settings["domains"] = []
+    config = tmp_path / "tiny.json"
+    config.write_text(json.dumps(settings))
+    bundle = tmp_path / "quarter"
+
+    assert main([
+        "run", "--input", str(respondents), "--config", str(config),
+        "--formats", "csv", "--output", str(bundle),
+    ]) == 2
+    error = capsys.readouterr().err
+    assert "tiny.csv' line 2, column 'base_weight'" in error
+    assert "too small" in error
+    assert "rescale" in error
     assert not bundle.exists()
 
 

@@ -10,7 +10,6 @@ from html import escape as escape_html
 from math import ceil, isfinite
 from numbers import Real
 from pathlib import Path
-from textwrap import shorten
 from xml.etree.ElementTree import fromstring, tostring
 from xml.sax.saxutils import escape
 
@@ -320,10 +319,21 @@ def _method_notes(metadata: Mapping) -> list[tuple[str, str]]:
     return notes
 
 
+def calibration_factor_labels(rows: Iterable[Mapping]) -> dict[str, str]:
+    """Use original names when formatted calibration labels collide."""
+    factors = {str(row["factor"]) for row in rows}
+    labels = {factor: factor.replace("_", " ").capitalize() for factor in factors}
+    if len(set(labels.values())) != len(labels):
+        return {factor: factor for factor in factors}
+    return labels
+
+
 def _calibration(metadata: Mapping) -> Iterable[tuple]:
-    for row in metadata.get("calibration", ()):
+    rows = tuple(metadata.get("calibration", ()))
+    labels = calibration_factor_labels(rows)
+    for row in rows:
         yield (
-            str(row["factor"]).replace("_", " ").capitalize(),
+            labels[str(row["factor"])],
             str(row["level"]),
             _number(row.get("before")),
             _number(row.get("target")),
@@ -645,9 +655,13 @@ def _write_crosstabs(tables: list[CrosstabTable], metadata: Mapping, path: Path)
     heading = _fit_paragraphs(
         (_title(metadata),), width - 84, 40, 20, 10, REPORT_TEXT, "Crosstab title", bold=True,
     )
+    scope = _fit_paragraphs(
+        board_scope_lines(metadata), width - 108, 62, 8, 8, REPORT_MUTED, "Crosstab population and period",
+    )
+    footer_top = max(35, 25 + sum(block_height for _, block_height in scope))
     pdf = SimpleDocTemplate(
         str(path), pagesize=(width, height), title=f"Survey crosstabs - {_title(metadata)}", author=PRODUCT,
-        leftMargin=36, rightMargin=36, topMargin=89, bottomMargin=44, invariant=1,
+        leftMargin=36, rightMargin=36, topMargin=89, bottomMargin=footer_top + 9, invariant=1,
     )
 
     def frame(page, document):
@@ -656,8 +670,8 @@ def _write_crosstabs(tables: list[CrosstabTable], metadata: Mapping, path: Path)
         _draw_paragraphs(page, heading, 42, height - 31)
         page.setStrokeColor(_color(REPORT_RULE))
         page.setLineWidth(0.5)
-        page.line(42, 35, width - 42, 35)
-        _text(page, 42, 21, shorten(_scope(metadata), 105), 8, REPORT_MUTED)
+        page.line(42, footer_top, width - 42, footer_top)
+        _draw_paragraphs(page, scope, 42, footer_top - 8)
         _text(page, width - 46, 21, str(document.page), 8, REPORT_TEXT, align="right")
         page.restoreState()
 

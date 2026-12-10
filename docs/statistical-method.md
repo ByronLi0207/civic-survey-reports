@@ -54,7 +54,7 @@ intervals are approximations, especially for rare outcomes. The workflow
 uses a single sampling stage with no finite-population correction and does
 not propagate uncertainty in the external control totals.
 
-## Publication checks
+## Precision screening
 
 The release policy suppresses cells with fewer than 30 valid respondents, a
 Kish effective sample size below 30, fewer than 8 domain degrees of freedom, or
@@ -77,9 +77,9 @@ The supplied-weight mode keeps the final weights as given and applies the same s
 
 ## Complementary suppression
 
-Custom runs require an explicit disclosure choice. Precision screening identifies unsupported estimates and keeps published totals and overlapping cells available, so some flagged rates remain recoverable by differencing.
+Custom runs require an explicit disclosure choice. Precision screening identifies unsupported estimates and can display totals and overlapping cells that reveal a withheld rate by differencing.
 
-The optional complementary policy works with a weighted numerator for each report cell. A published rate and its weighted denominator expose their product. Each cell numerator is the sum of weighted outcomes for its valid respondents, so overlapping cells define linear equations in those weighted outcomes. The check builds exact overlap counts for the cell membership vectors. It accepts release cells greedily in report order and withholds a candidate when adding its equation would determine a primary suppressed numerator. All aggregate formats use the same resulting release decisions.
+The optional complementary policy works with a weighted numerator for each report cell. A rate that passed screening and its displayed weighted denominator expose their product. Each cell numerator is the sum of weighted outcomes for its valid respondents, so overlapping cells define linear equations in those weighted outcomes. The check builds exact overlap counts for the cell membership vectors. It accepts release cells greedily in report order and withholds a candidate when adding its equation would determine a primary suppressed numerator. All aggregate formats use the same resulting release decisions.
 
 The order determines which cells take priority. The check covers exact linear recovery from rates and bases in one bundle. Review linked releases, side information, outcome bounds and what uncertainty statistics reveal separately when working with confidential data. [Statistics Canada guidance on tabular disclosure](https://www150.statcan.gc.ca/n1/pub/12-539-x/steps-etapes/4058325-eng.htm)
 

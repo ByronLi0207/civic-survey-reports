@@ -14,6 +14,7 @@ import re
 import sys
 import tempfile
 from collections import Counter
+from decimal import Decimal, InvalidOperation
 from importlib.metadata import version
 from pathlib import Path
 
@@ -33,7 +34,7 @@ SETTING_FIELDS = set(DISPLAY_FIELDS) | {
 }
 CALIBRATION_OPTIONS = {"tolerance": 1e-9, "max_iterations": 1000}
 DEFAULT_FORMATS = frozenset({"xlsx", "csv", "pdf", "html"})
-GROUPED_NUMBER = re.compile(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?")
+GROUPED_NUMBER = re.compile(r"[+-]?[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?")
 CSV_FIELD_BEFORE_COMMA = re.compile(r'(?:(?:[^",\r\n][^,\r\n]*)?|"(?:[^"]|"")*"),')
 # XLSX uses XML 1.0. Tabs, line feeds and carriage returns are allowed.
 XLSX_INVALID_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
@@ -114,7 +115,7 @@ def _csv_records(stream: io.StringIO, filename: str):
         if row is None:
             return
         if row and (len(row) > 1 or row[0].strip()):
-            yield line, [field.strip() for field in row]
+            yield line, row
 
 
 def read_csv(content: bytes, filename: str, *, fold_columns: bool = False):
@@ -131,6 +132,7 @@ def read_csv(content: bytes, filename: str, *, fold_columns: bool = False):
     header_line, fields = next(records, (1, []))
     if not fields:
         raise ValueError(f"{filename} line {header_line}, column 1: missing header")
+    fields = [field.strip() for field in fields]
     header = []
     seen = set()
     for index, field in enumerate(fields, 1):
@@ -181,23 +183,45 @@ def _column_indices(header, required, location: str) -> dict[str, int]:
     return indices
 
 
+def _check_label_spacing(spellings, scope, label: str, line: int, location: str) -> None:
+    previous, previous_line = spellings.setdefault((*scope, label.strip()), (label, line))
+    if previous != label:
+        raise ValueError(
+            f"{location}: {label!r} and {previous!r} (line {previous_line}) differ only in surrounding spaces; "
+            "use identical labels for the same group and distinctly named labels for different groups"
+        )
+
+
 def _positive_csv_number(text: str, location: str) -> float:
+    text = text.strip()
     if GROUPED_NUMBER.fullmatch(text):
         text = text.replace(",", "")
     try:
         value = float(text)
     except ValueError:
         value = math.nan
+    if 0 <= value < sys.float_info.min:
+        try:
+            too_small = Decimal(text) > 0
+        except InvalidOperation:
+            too_small = False
+        if too_small:
+            raise ValueError(
+                f"{location}: number is too small to calculate reliably; "
+                "rescale the column by a common factor to use larger numbers"
+            )
     if not math.isfinite(value) or value <= 0:
-        raise ValueError(f'{location}: enter a finite positive number, such as 1250 or "1,250"')
+        raise ValueError(
+            f'{location}: enter a finite positive number; use a decimal point as in 0.125 '
+            'or thousands commas as in "1,250"'
+        )
     return value
 
 
 def read_margins(
-    path: Path, *, content: bytes | None = None, fold_columns: bool = False, identify_file: bool = False,
-    xlsx_labels: bool = False,
+    path: Path, *, content: bytes | None = None, fold_columns: bool = False, xlsx_labels: bool = False,
 ) -> dict[str, dict[str, float]]:
-    filename = f"margins CSV {path.name!r}" if identify_file else "margins CSV"
+    filename = f"margins CSV {path.name!r}"
     header_line, header, rows = read_csv(
         path.read_bytes() if content is None else content, filename, fold_columns=True,
     )
@@ -205,19 +229,23 @@ def read_margins(
     required = {name: name for name in ("factor", "level", "target")}
     indices = _column_indices(header, required, location)
     margins: dict[str, dict[str, float]] = {}
+    spellings = {}
     for line, row in rows:
         location = f"{filename} line {line}"
-        factor, level = row[indices["factor"]], row[indices["level"]]
+        raw_factor, level = row[indices["factor"]], row[indices["level"]]
+        factor = raw_factor.strip()
         if fold_columns:
             factor = factor.casefold()
         if not factor or factor in DESIGN_FIELDS:
             raise ValueError(f"{location}, column 'factor': expected a categorical column name")
-        if not level:
+        if not level.strip():
             raise ValueError(f"{location}, column 'level': enter a category label that matches the respondent data")
+        _check_label_spacing(spellings, ("factor",), raw_factor, line, f"{location}, column 'factor'")
+        _check_label_spacing(spellings, ("level", factor), level, line, f"{location}, column 'level'")
         if xlsx_labels:
             for column, label in (("factor", factor), ("level", level)):
                 if invalid := XLSX_INVALID_TEXT.search(label):
-                    raise _xlsx_text_error(f"margins CSV {path.name!r} line {line}, column {column!r}", invalid[0])
+                    raise _xlsx_text_error(f"{location}, column {column!r}", invalid[0])
         levels = margins.setdefault(factor, {})
         if level in levels:
             raise ValueError(f"{location}, column 'level': duplicate margin for {factor} / {level}")
@@ -227,10 +255,9 @@ def read_margins(
 
 def read_respondents(
     content: bytes, *, outcomes: list[str] | None = None, factors=(), path: Path | None = None,
-    identify_file: bool = True, xlsx_labels=(),
+    xlsx_labels=(), approved_fields=(),
 ) -> pd.DataFrame:
-    source = f"respondents CSV {path.name!r}" if path is not None else "respondents CSV"
-    filename = source if identify_file else "respondents CSV"
+    filename = f"respondents CSV {path.name!r}" if path is not None else "respondents CSV"
     header_line, header, rows = read_csv(content, filename, fold_columns=outcomes is not None)
     location = f"{filename} line {header_line}"
     if "weight" in header:
@@ -242,25 +269,38 @@ def read_respondents(
     for name, index in indices.items():
         header[index] = name
     base = indices["base_weight"]
+    stratum = indices["stratum"]
+    spellings = {}
     for line, row in rows:
         location = f"{filename} line {line}"
         row[base] = _positive_csv_number(row[base], f"{location}, column 'base_weight'")
         for name in categorical:
-            if not row[indices[name]]:
+            label = row[indices[name]]
+            if not label.strip():
                 raise ValueError(f"{location}, column {name!r}: enter a category label using the source data")
+            if name in approved_fields and label != label.strip():
+                raise ValueError(
+                    f"{location}, column {name!r}: match an approved_levels label exactly, including spaces"
+                )
+            scope = (name, row[stratum]) if name == "psu" else (name,)
+            _check_label_spacing(spellings, scope, label, line, f"{location}, column {name!r}")
         for name in xlsx_labels:
             if invalid := XLSX_INVALID_TEXT.search(row[indices[name]]):
-                raise _xlsx_text_error(f"{source} line {line}, column {name!r}", invalid[0])
+                raise _xlsx_text_error(f"{location}, column {name!r}", invalid[0])
         for name, label in names.items():
             index = indices[name]
-            value = row[index]
+            value = row[index].strip()
+            if not value:
+                row[index] = math.nan
+                continue
             try:
-                number = float(value) if value else math.nan
-            except ValueError:
-                number = math.nan
-            if value and number not in (0, 1):
-                raise ValueError(f"{location}, column {label!r}: expected 0, 1 or an empty field")
-            row[index] = number
+                exact = Decimal(value)
+                if exact.is_finite() and exact in (0, 1):
+                    row[index] = float(value)
+                    continue
+            except (InvalidOperation, ValueError):
+                pass
+            raise ValueError(f"{location}, column {label!r}: enter exactly 0 or 1 or leave the field blank")
     return pd.DataFrame([row for _, row in rows], columns=header)
 
 
@@ -731,7 +771,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.margins is not None:
                 controls = args.margins.read_bytes()
                 margins = read_margins(
-                    args.margins, content=controls, fold_columns=wave, identify_file=formats is not None,
+                    args.margins, content=controls, fold_columns=wave,
                     xlsx_labels=visible_categories,
                 )
                 inputs["controls"] = fingerprint(controls)
@@ -748,8 +788,8 @@ def main(argv: list[str] | None = None) -> int:
             respondents = args.input.read_bytes()
             frame = read_respondents(
                 respondents, outcomes=metadata.get("outcomes"), factors=factors,
-                path=args.input, identify_file=formats is not None,
-                xlsx_labels=xlsx_labels,
+                path=args.input,
+                xlsx_labels=xlsx_labels, approved_fields=metadata.get("approved_levels", ()),
             )
             inputs = {"respondents": {**fingerprint(respondents), "rows": len(frame)}, **inputs}
         manifest = build_bundle(

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "civic-survey-reports"
 version = "0.5.0"
-description = "Calibrate survey weights and publish design-based crosstab reports."
+description = "Create weighted survey tables with confidence intervals."
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
 license = "MIT"

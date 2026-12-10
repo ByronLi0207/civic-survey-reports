@@ -90,7 +90,7 @@ S1,P2,86,40+,Male,1,Main service area
 
 The margins CSV uses `factor,level,target` with a positive target for each level of each weighting factor. Every factor must add up to the same population total. [Example margins](../examples/margins.csv)
 
-Use UTF-8 CSVs and quote numbers containing thousands commas. Named extra columns are allowed. Leave missing outcomes blank and fill in design and required category fields. Keep category labels consistent across files.
+Use UTF-8 CSVs. Write decimal fractions with a point and quote numbers that contain thousands commas. Named extra columns are allowed. Leave missing outcomes blank and fill in design and required category fields. Match category labels exactly across files, including spaces. If labels differ only in surrounding spaces, use one spelling for the same group or give distinct groups distinct names.
 
 The settings file names the report, lists the groups to tabulate and sets the screening policy. See [examples/report.json](../examples/report.json) for the full settings.
 
@@ -124,11 +124,13 @@ See output/service-area-tables/manifest.json for the file list.
 
 ## Understand the estimates
 
-- Weights are raked (iterative proportional fitting) to the supplied margins. Final weights that have already been approved can be used unchanged instead.
-- Standard errors use Taylor linearization for a stratified, clustered sample and take the calibration into account. Intervals are 95% t-based Wald intervals.
-- A cell is withheld when its estimate is too imprecise or its sample too small. An optional stricter setting also withholds cells that could be worked out from the displayed estimates.
+- Raking uses iterative proportional fitting to match categorical population totals. The workbook shows the starting, target and achieved totals for each level and summarizes weight adjustments. The supplied-final-weights option keeps approved weights as given.
+- Taylor linearization estimates sampling variance for a stratified, clustered design and accounts for calibration when raking. Each subgroup calculation retains the full design. The 95% t-Wald intervals describe individual estimates. Formal subgroup comparisons need a separate contrast.
+- Screening withholds imprecise or unavailable estimates. Set `"disclosure": "complementary"` to check whether displayed weighted rates and bases reveal withheld rates through exact linear combinations. The confidential export also omits support counts and detailed reasons. Review linked releases, other available information and nonlinear inference before sharing. [Runbook disclosure guidance](../deliverables/runbook.md#precision-and-disclosure)
+- The variance calculation assumes first-stage sampling with replacement and treats control totals as fixed. Use a design method that supports finite population corrections, replicate weights or other outcome types when needed. [R survey](https://cran.r-project.org/package=survey)
+- Weighting adjusts the sample composition on the supplied margins. Assess coverage and nonresponse bias separately.
 
-The estimator and its numerical checks against the R `survey` package are described in [docs/statistical-method.md](statistical-method.md).
+The [statistical method](statistical-method.md) covers the estimator, singleton-stratum policies and numerical checks against the R `survey` package.
 
 ## Washington case study
 
@@ -169,13 +171,3 @@ uv run --offline --locked --python 3.13 civic-survey demo --offline --output out
 ```
 
 The workflow runs on CPU and needs no account or API key. It validates both input hashes and streams the BRFSS archive without unpacking the national file. The raw survey inputs are retrieved from the agencies. See attribution, reuse guidance and the field map in [Data sources](data-sources.md).
-
-## Methods and scope
-
-- Iterative proportional fitting aligns the weights to positive categorical population margins. The workbook shows the starting, target and achieved totals for each level and summarizes individual weight adjustments. A separate supplied-final-weights mode preserves previously approved weights.
-- Calibrated weighted proportions use a binary outcome. Variance uses Taylor linearization for a stratified, clustered design and projects the ratio score on the calibration controls. Reported intervals are pointwise 95% t-Wald intervals. A domain's variance calculation retains the full design.
-- Precision flags screen unreliable or unavailable estimates and explain withheld cells. The explicit `"disclosure": "complementary"` setting checks exact linear recovery from weighted rates and bases and withholds additional cells. The confidential export profile also omits support diagnostics and detailed reasons. Confidential releases require a separate assessment of side information, linked releases and nonlinear inference. [Runbook disclosure guidance](../deliverables/runbook.md#precision-and-disclosure)
-- The variance model assumes first-stage sampling with replacement. It treats controls as fixed and reports sampling uncertainty. For finite population corrections, replicate weights or other outcome types, use an appropriate design workflow such as [R survey](https://cran.r-project.org/package=survey).
-- Weighting adjusts observed composition on the supplied margins. Coverage differences, item nonresponse and other sources of bias require separate assessment. Confidence intervals in this report describe individual estimates. Formal subgroup comparisons need a separate contrast.
-
-The [statistical method and validation](statistical-method.md) describe the estimator, singleton-stratum policies and numeric checks against R survey.

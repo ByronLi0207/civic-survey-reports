@@ -19,7 +19,7 @@ EXAMPLES = ROOT / "examples"
 VERIFY = ROOT / "scripts" / "verify_bundle.py"
 
 
-def _run_bundle(tmp_path, name, *, input_csv=None, **settings):
+def _run_bundle(tmp_path, name, *, input_csv=None, formats="xlsx,pdf,csv,html", **settings):
     config = json.loads((EXAMPLES / "report.json").read_text(encoding="utf-8"))
     config.setdefault("disclosure", "precision")
     config.update(settings)
@@ -40,7 +40,7 @@ def _run_bundle(tmp_path, name, *, input_csv=None, **settings):
     output = tmp_path / name
     assert main([
         "run", "--input", str(input_csv or EXAMPLES / "quarter.csv"), *margins_option,
-        "--config", str(config_path), "--output", str(output),
+        "--config", str(config_path), "--formats", formats, "--output", str(output),
     ]) == 0
     return output
 
@@ -170,6 +170,74 @@ def test_calibration_totals_use_compact_numbers_and_verify(tmp_path, weight, pop
     assert result.returncode == 0, result.stderr
 
 
+@pytest.fixture
+def zone_bundle(tmp_path):
+    respondents = tmp_path / "zones.csv"
+    factors = ("service_zone", "service zone")
+    with (EXAMPLES / "quarter.csv").open(newline="", encoding="utf-8") as source:
+        with respondents.open("w", newline="", encoding="utf-8") as output:
+            reader = csv.DictReader(source)
+            writer = csv.DictWriter(output, fieldnames=[*reader.fieldnames, *factors])
+            writer.writeheader()
+            for row in reader:
+                row["service_zone"] = "North" if row["age_group"] == "18-39" else "South"
+                row["service zone"] = "North" if row["sex"] == "Male" else "South"
+                writer.writerow(row)
+    margins = tmp_path / "zones-margins.csv"
+    margins.write_text(
+        "factor,level,target\nservice_zone,North,4000\nservice_zone,South,6000\n"
+        "service zone,North,4800\nservice zone,South,5200\n",
+        encoding="utf-8",
+    )
+    settings = json.loads((EXAMPLES / "report.json").read_text(encoding="utf-8"))
+    settings["domains"] = factors
+    config = tmp_path / "zones.json"
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    bundle = tmp_path / "zones"
+    assert main([
+        "run", "--input", str(respondents), "--margins", str(margins),
+        "--config", str(config), "--output", str(bundle),
+    ]) == 0
+    return bundle
+
+
+def test_calibration_preserves_distinct_factor_names(zone_bundle):
+    book = load_workbook(zone_bundle / "crosstabs.xlsx", read_only=True)
+    try:
+        rows = book["Calibration"].iter_rows(min_row=5, max_row=8, values_only=True)
+        assert [(row[0], row[1], row[3]) for row in rows] == [
+            ("service_zone", "North", 4000), ("service_zone", "South", 6000),
+            ("service zone", "North", 4800), ("service zone", "South", 5200),
+        ]
+    finally:
+        book.close()
+    html = (zone_bundle / "crosstabs.html").read_text(encoding="utf-8")
+    calibration = html.rsplit("Calibration to population totals", 1)[1]
+    assert '<th scope="row">service_zone</th><td>North</td>' in calibration
+    assert '<th scope="row">service zone</th><td>North</td>' in calibration
+    pdf = PdfReader(zone_bundle / "crosstabs.pdf")
+    calibration = "\n".join(page.extract_text() for page in pdf.pages).rsplit("Calibration to population totals", 1)[1]
+    assert "service_zone\nNorth" in calibration
+    assert "service zone\nNorth" in calibration
+    result = _verify(zone_bundle)
+    assert result.returncode == 0, result.stderr
+
+
+def test_verifier_rejects_rehashed_ambiguous_calibration_factors(zone_bundle):
+    path = zone_bundle / "crosstabs.xlsx"
+    book = load_workbook(path)
+    sheet = book["Calibration"]
+    for row in range(5, 9):
+        sheet.cell(row, 1, "Service zone")
+    book.save(path)
+    book.close()
+    _update_artifact_hash(zone_bundle, path.name)
+
+    result = _verify(zone_bundle)
+    assert result.returncode != 0, result.stdout
+    assert "crosstabs.xlsx, row 5, column 'Factor'" in result.stderr
+
+
 @pytest.mark.parametrize("field", ["domain", "estimate", "lower", "upper"])
 def test_verifier_rejects_drift_in_visible_board_chart_rows(bundle, tmp_path, field):
     assert _verify(bundle).returncode == 0
@@ -202,6 +270,8 @@ def test_verifier_rejects_workbook_calibration_drift(bundle, damage):
     result = _verify(bundle)
     assert result.returncode != 0, result.stdout
     assert "Calibration sheet" in result.stderr
+    if damage == "margin":
+        assert "crosstabs.xlsx, row 5, column 'Target'" in result.stderr
 
 
 def test_verifier_supports_aggregate_only_supplied_weights_and_rejects_calibration_sheet(tmp_path):
@@ -231,6 +301,37 @@ def test_verifier_rejects_rehashed_board_with_wrong_population_or_period(bundle,
     result = _verify(bundle)
     assert result.returncode != 0, result.stdout
     assert "Board population or reporting period differs" in result.stderr
+
+
+def test_crosstab_pdf_preserves_full_population_and_period_on_every_page(tmp_path):
+    population = (
+        "Adults living in the North, Central, South, and Lakeside service districts "
+        "who were eligible for the household health survey"
+    )
+    period = "October through December 2026 (Q4)"
+    bundle = _run_bundle(tmp_path, "full-scope", population=population, period=period)
+    pages = PdfReader(bundle / "crosstabs.pdf").pages
+    assert len(pages) > 1
+    for page in pages:
+        text = " ".join(page.extract_text().split())
+        assert f"Population: {population}" in text
+        assert f"Reporting period: {period}" in text
+    result = _verify(bundle)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(("filename", "formats"), [
+    ("board-summary.pdf", "pdf"), ("crosstabs.pdf", "pdf"), ("crosstabs.pdf", "pdf,csv"),
+])
+def test_verifier_rejects_rehashed_pdf_with_wrong_period(tmp_path, filename, formats):
+    bundle = _run_bundle(tmp_path, "quarter", formats=formats)
+    other = _run_bundle(tmp_path, "wrong-period", formats=formats, period="April through June 2026")
+    (bundle / filename).write_bytes((other / filename).read_bytes())
+    _update_artifact_hash(bundle, filename)
+
+    result = _verify(bundle)
+    assert result.returncode != 0, result.stdout
+    assert "reporting period differs" in result.stderr
 
 
 def test_verifier_accepts_distinct_board_labels_with_a_long_shared_prefix(tmp_path):
