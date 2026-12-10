@@ -1,5 +1,6 @@
 import csv
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -14,11 +15,14 @@ HEADER = (
 )
 
 
-def prepare(tmp_path, content):
+def prepare(tmp_path, content, *options):
     source = tmp_path / "fieldwork.csv"
     source.write_text(content, encoding="utf-8-sig")
     output = tmp_path / "prepared"
-    result = subprocess.run([sys.executable, SCRIPT, source, output], capture_output=True, text=True)
+    result = subprocess.run(
+        [sys.executable, SCRIPT, source, output, *options], capture_output=True, text=True,
+        env={**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0"},
+    )
     return result, output
 
 
@@ -45,6 +49,43 @@ def test_transit_example_preserves_keys_and_recodes_raw_interviews(tmp_path):
     configs = [json.loads((output / f"transit-2026-{month}.json").read_text()) for month in (10, 11)]
     assert [config.pop("period") for config in configs] == ["October 2026", "November 2026"]
     assert configs[0] == configs[1]
+
+
+def test_ward_stratified_export_accepts_raw_column_names_and_keeps_zero_prefix(tmp_path):
+    result, output = prepare(tmp_path, (
+        ' Interview MONTH , Sampled route shift , wArd code , Final RIDER-TRIP Weight ,'
+        'Wait at boarding (minutes),Overall service rating (1-5)\n'
+        '10/22/2026,02-shift-06,02,"1,250.50",15.1,4\n'
+        '\n2026-11-23,02-shift-24,02,1100,15,\n'
+    ), "--stratify-by-ward")
+    assert result.returncode == 0, result.stderr
+    for month, expected in [
+        (10, ["02", "02-shift-06", "1250.50", "02", "1", "1"]),
+        (11, ["02", "02-shift-24", "1100", "02", "0", ""]),
+    ]:
+        with (output / f"transit-2026-{month}.csv").open(encoding="utf-8", newline="") as stream:
+            _, *interviews = csv.reader(stream)
+        assert interviews == [expected]
+
+
+def test_ward_stratified_export_error_names_actual_weight_column(tmp_path):
+    result, output = prepare(tmp_path, (
+        'Interview month,Sampled route shift,Ward code,Final rider-trip weight,'
+        'Wait at boarding (minutes),Overall service rating (1-5)\n'
+        '2026-10-01,02-shift-06,02,"1,20.50",16,4\n'
+    ), "--stratify-by-ward")
+    assert result.returncode == 2
+    assert "fieldwork.csv:2: Final rider-trip weight" in result.stderr
+    assert 'positive weight such as "1,250.50"' in result.stderr
+    assert not output.exists()
+
+
+def test_transit_example_points_to_malformed_csv_row(tmp_path):
+    result, output = prepare(tmp_path, HEADER + '2026-10,AM,Route-A,02,"1250,15,4\n')
+    assert result.returncode == 2
+    assert "fieldwork.csv:2: CSV row" in result.stderr
+    assert "double quotes" in result.stderr
+    assert not output.exists()
 
 
 @pytest.mark.parametrize(

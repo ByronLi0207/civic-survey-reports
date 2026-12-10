@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from functools import cache
 from html import escape as escape_html
 from math import ceil, isfinite
@@ -438,17 +438,61 @@ def _sheet_text_lines(text: str, width: float) -> int:
     return lines
 
 
-def write_comparison_workbook(path: Path, headers: tuple[str, ...], rows: list[tuple], methods: list[tuple]) -> None:
+@dataclass(frozen=True)
+class MonthlySummary:
+    headers: tuple[str, ...]
+    subtitle: str
+    sources: str
+    rows: list[tuple]
+
+
+def _write_monthly_summary(workbook: Workbook, summary: MonthlySummary) -> None:
+    sheet = workbook.create_sheet("Monthly summary", 0)
+    workbook.active = sheet
+    widths = (32, 23, 29, 29, 19)
+    _sheet_heading(sheet, "Monthly summary", summary.subtitle, widths)
+    note = (
+        "Valid n counts nonblank answers where the source releases the count and the estimate passed screening. "
+        "Changes are descriptive. See Wave comparison for cell IDs and Notes for wave settings."
+    )
+    digit_width = pdfmetrics.stringWidth("0", _font_name(), 11)
+    for row, value in ((3, note), (4, summary.sources)):
+        sheet.merge_cells(start_row=row, start_column=1, end_row=row, end_column=5)
+        cell = _store_cell(sheet, row, 1, value)
+        cell.font = Font(name="Calibri", size=11, color=INK)
+        cell.alignment = Alignment(vertical="center", indent=1, wrap_text=True)
+        lines = _sheet_text_lines(value, (sum(widths) - 6) * digit_width)
+        sheet.row_dimensions[row].height = min(400, 15 * lines + 4)
+
+    _sheet_header(sheet, summary.headers, row_number=6)
+    header_lines = max(
+        _sheet_text_lines(label, (width - 4) * digit_width)
+        for label, width in zip(summary.headers, widths, strict=True)
+    )
+    sheet.row_dimensions[6].height = min(400, 15 * header_lines + 8)
+    _sheet_rows(sheet, summary.rows, {5: "+0.0;-0.0;0.0"}, {1, 2, 3, 4}, start_row=7)
+    sheet.auto_filter.ref = f"A6:E{sheet.max_row}"
+    sheet.freeze_panes = "C7"
+    sheet.print_title_rows = "1:6"
+
+
+def write_comparison_workbook(
+    path: Path, headers: tuple[str, ...], rows: list[tuple], methods: list[tuple], *,
+    summary: MonthlySummary | None = None,
+) -> None:
     workbook = Workbook()
     workbook.properties.creator = PRODUCT
     workbook.properties.title = "Wave comparison"
     tab = workbook.active
     tab.title = "Wave comparison"
     widths = (31, 20, 23, 16, 18, 18, 19, 16, 18, 18, 19, 19, 34)
+    change_note = (
+        "Change is later minus earlier in percentage points, calculated from the unrounded estimates."
+        if summary is None else "See Monthly summary for the change calculation."
+    )
     _sheet_heading(
         tab, "Wave comparison",
-        "Estimates and interval endpoints are percentages. Change is later minus earlier in percentage points, "
-        "calculated from the unrounded estimates. See Notes for wave settings.", widths,
+        f"Estimates and interval endpoints are percentages. {change_note} See Notes for wave settings.", widths,
     )
     _sheet_header(tab, headers)
     tab.row_dimensions[4].height = 39
@@ -462,6 +506,8 @@ def write_comparison_workbook(path: Path, headers: tuple[str, ...], rows: list[t
     _sheet_heading(notes, "Wave methods", "Settings from the two source report manifests.", (25, 58, 58))
     _sheet_header(notes, ("Method", "Earlier", "Later"))
     _sheet_rows(notes, methods, {2: "0.0", 3: "0.0"}, {1, 2, 3})
+    if summary is not None:
+        _write_monthly_summary(workbook, summary)
     workbook.save(path)
 
 

@@ -4,13 +4,14 @@ import csv
 import json
 import math
 import os
+import re
 import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
 from .cli import XLSX_INVALID_TEXT, _column_indices, _xlsx_text_error, read_csv, spreadsheet_text
-from .reports import RELEASE_LABEL, STATUS, WEIGHTING_LABEL, write_comparison_workbook
+from .reports import MonthlySummary, RELEASE_LABEL, STATUS, WEIGHTING_LABEL, write_comparison_workbook
 from .statistics import OVERALL_CELL_ID, OVERALL_TABLE_ID, ReliabilityRules, cell_identity, table_identity
 
 
@@ -37,6 +38,7 @@ class Cell:
     lower: float | None
     upper: float | None
     status: str
+    n: int | None
 
     def display(self) -> tuple:
         points = tuple(value * 100 if value is not None else None for value in (self.estimate, self.lower, self.upper))
@@ -51,6 +53,7 @@ class Wave:
     screening: str
     outcomes: tuple[str, ...]
     cells: dict[tuple[str, str], Cell]
+    source: str
 
 
 def _cell_id(value: str, table: str, tables: set[str], location: str) -> tuple[str, list[str]]:
@@ -100,7 +103,23 @@ def _validate_excel_text(text: str, location: str) -> None:
         raise ValueError(f"{location}: Excel limits cell text to 32,767 characters. Use CSV or shorten the label.")
 
 
-def _read_cells(path: Path, outcomes: tuple[str, ...], *, multi: bool, tables: set[str], xlsx: bool) -> dict:
+def _valid_count(text: str, location: str) -> int | None:
+    text = text.strip()
+    if not text:
+        return None
+    try:
+        if re.fullmatch(r"[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+", text):
+            count = int(text.replace(",", ""))
+            if count > 0:
+                return count
+    except ValueError:
+        pass
+    raise ValueError(f"{location}, column 'n': enter a positive whole number or export the wave again.")
+
+
+def _read_cells(
+    path: Path, outcomes: tuple[str, ...], *, multi: bool, tables: set[str], xlsx: bool, include_counts: bool,
+) -> dict:
     filename = str(path)
     try:
         content = path.read_bytes()
@@ -111,6 +130,7 @@ def _read_cells(path: Path, outcomes: tuple[str, ...], *, multi: bool, tables: s
     if multi:
         required.append("outcome")
     columns = _column_indices(header, {name: name for name in required}, f"{filename} line {header_line}")
+    n_index = header.index("n") if include_counts and "n" in header else None
     outcome_names = {spreadsheet_text(outcome): outcome for outcome in outcomes}
     cells = {}
     for line, record in rows:
@@ -135,11 +155,12 @@ def _read_cells(path: Path, outcomes: tuple[str, ...], *, multi: bool, tables: s
             _validate_excel_text(cell_id, f"{location}, column 'cell_id'")
             field = "cell_id" if len(levels) == 1 else "domain"
             _validate_excel_text(group, f"{location}, column {field!r}")
-        cells[key] = Cell(row["table"], group, *_published_values(row, location), status)
+        n = _valid_count(record[n_index], location) if n_index is not None and status == "publishable" else None
+        cells[key] = Cell(row["table"], group, *_published_values(row, location), status, n)
     return cells
 
 
-def _read_wave(bundle: Path, *, xlsx: bool) -> Wave:
+def _read_wave(bundle: Path, *, xlsx: bool, monthly_summary: bool) -> Wave:
     path = bundle / "manifest.json"
     try:
         manifest = json.loads(path.read_bytes())
@@ -189,12 +210,32 @@ def _read_wave(bundle: Path, *, xlsx: bool) -> Wave:
         for outcome in outcomes:
             _validate_excel_text(outcome, f"{path}, field {field!r}")
     estimates = bundle / "estimates.csv"
-    cells = _read_cells(estimates, outcomes, multi=multi, tables=tables, xlsx=xlsx)
+    cells = _read_cells(
+        estimates, outcomes, multi=multi, tables=tables, xlsx=xlsx,
+        include_counts=monthly_summary and profile == "standard",
+    )
     if Counter(cell.status for cell in cells.values()) != counts or any(
         (outcome, OVERALL_CELL_ID) not in cells for outcome in outcomes
     ):
         raise ValueError(f"{estimates}: cells do not match {path}. Use both files from the same wave export.")
-    return Wave(period, confidence * 100, weighting, screening, outcomes, cells)
+    source = ""
+    if monthly_summary:
+        software = manifest.get("software")
+        version = software.get("version") if isinstance(software, dict) else None
+        version_label = f"version {version}" if isinstance(version, str) and version else "version unknown"
+        source = f"{bundle.name or '.'} ({version_label})"
+        _validate_excel_text(source, f"{path}, source name and version")
+    return Wave(period, confidence * 100, weighting, screening, outcomes, cells, source)
+
+
+def _summary_value(cell: Cell | None) -> str:
+    if cell is None:
+        return NOT_IN_WAVE[-1]
+    if cell.estimate is None:
+        return STATUS[cell.status]
+    estimate, lower, upper, _ = cell.display()
+    count = f"; n={cell.n:,}" if cell.n is not None else ""
+    return f"{estimate:.1f} ({lower:.1f} to {upper:.1f}){count}"
 
 
 def _write_comparison_csv(path: Path, rows: list[tuple], first: Wave, second: Wave) -> None:
@@ -216,23 +257,29 @@ def _write_comparison_csv(path: Path, rows: list[tuple], first: Wave, second: Wa
             writer.writerow(spreadsheet_text(value) if isinstance(value, str) else value for value in values)
 
 
-def compare_waves(earlier: Path, later: Path, output: Path) -> tuple[int, int, int]:
+def compare_waves(earlier: Path, later: Path, output: Path, *, monthly_summary: bool = False) -> tuple[int, int, int]:
     suffix = output.suffix.casefold()
     if suffix not in (".csv", ".xlsx"):
         raise ValueError(f"{output}: choose a file ending in .csv or .xlsx.")
+    xlsx = suffix == ".xlsx"
+    if monthly_summary and not xlsx:
+        raise ValueError(f"{output}: --monthly-summary requires an .xlsx output.")
     if os.path.lexists(output):
         raise ValueError(f"{output}: output file already exists. Choose a new file.")
-    xlsx = suffix == ".xlsx"
-    first, second = _read_wave(earlier, xlsx=xlsx), _read_wave(later, xlsx=xlsx)
+    first = _read_wave(earlier, xlsx=xlsx, monthly_summary=monthly_summary)
+    second = _read_wave(later, xlsx=xlsx, monthly_summary=monthly_summary)
     order = {outcome: index for index, outcome in enumerate(dict.fromkeys((*first.outcomes, *second.outcomes)))}
     cells = second.cells | first.cells
     keys = sorted(cells, key=lambda key: (
         order[key[0]], key[1] != OVERALL_CELL_ID, cells[key].table, cells[key].group,
     ))
     rows = []
+    summary_rows = []
+    show_table = monthly_summary and len({cell.table for key, cell in cells.items() if key[1] != OVERALL_CELL_ID}) > 1
     paired = 0
     for key in keys:
         outcome, cell_id = key
+        cell = cells[key]
         one = first.cells.get(key)
         two = second.cells.get(key)
         change = None
@@ -240,11 +287,35 @@ def compare_waves(earlier: Path, later: Path, output: Path) -> tuple[int, int, i
             change = (two.estimate - one.estimate) * 100
             paired += 1
         rows.append((
-            outcome, cells[key].table, cells[key].group,
+            outcome, cell.table, cell.group,
             *(one.display() if one is not None else NOT_IN_WAVE),
             *(two.display() if two is not None else NOT_IN_WAVE),
             change, cell_id,
         ))
+        if monthly_summary:
+            group = cell.group
+            if cell_id != OVERALL_CELL_ID and (show_table or group == cells[outcome, OVERALL_CELL_ID].group):
+                group = f"{cell.table}\n{group}"
+                _validate_excel_text(group, f"{output}, monthly summary group")
+            summary_rows.append((outcome, group, _summary_value(one), _summary_value(two), change))
+
+    summary = None
+    if monthly_summary:
+        first_header, second_header = f"Earlier wave\n{first.period}", f"Later wave\n{second.period}"
+        _validate_excel_text(first_header, f"{earlier / 'manifest.json'}, field 'report.period'")
+        _validate_excel_text(second_header, f"{later / 'manifest.json'}, field 'report.period'")
+        confidence = f"{first.confidence:g}% confidence intervals"
+        if first.confidence != second.confidence:
+            confidence = f"confidence intervals ({first.confidence:g}% earlier, {second.confidence:g}% later)"
+        sources = f"Source reports: {first.source} and {second.source}. Each uses estimates.csv and manifest.json."
+        _validate_excel_text(sources, f"{output}, monthly summary source reports")
+        summary = MonthlySummary(
+            ("Outcome", "Group", first_header, second_header, "Change (percentage points)"),
+            f"Estimates and {confidence} are percentages. Change is later minus earlier, "
+            "calculated from unrounded estimates.",
+            sources,
+            summary_rows,
+        )
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".survey-comparison-", dir=output.parent) as directory:
@@ -256,7 +327,7 @@ def compare_waves(earlier: Path, later: Path, output: Path) -> tuple[int, int, i
                 ("Weighting method", first.weighting, second.weighting),
                 ("Screening settings", first.screening, second.screening),
             ]
-            write_comparison_workbook(stage, HEADERS, rows, methods)
+            write_comparison_workbook(stage, HEADERS, rows, methods, summary=summary)
         else:
             _write_comparison_csv(stage, rows, first, second)
         try:

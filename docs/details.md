@@ -129,6 +129,48 @@ files include the original cell ID and each wave's screening status. Change is
 blank when either estimate is screened out or absent. Use a design-based
 contrast for inference on the change.
 
+## Make a monthly comparison workbook
+
+Use `compare-waves --monthly-summary` with an `.xlsx` output to put a five-column
+table on the first sheet. Copy the table with its notes for an internal report.
+The wave columns show the estimate, confidence interval and valid response
+count when the estimate passed screening and the source report released the
+count. The change is descriptive. The Wave comparison sheet holds the original
+cell IDs and screening status. Notes holds the wave settings.
+
+The [synthetic boarding interviews](../examples/boarding-interviews.csv) have
+240 rows across two months. Wards are sampled separately using route shifts.
+The script keeps ward codes such as `02` and uses the supplied rider-trip weights.
+It marks waits over 15 minutes and ratings of 4 or 5 as yes, and keeps blank
+answers blank.
+
+```sh
+python3 examples/prepare_transit.py examples/boarding-interviews.csv output/boarding --stratify-by-ward
+for month in 10 11; do
+  uv run --locked --python 3.13 civic-survey run-wave \
+    --input "output/boarding/transit-2026-$month.csv" \
+    --config "output/boarding/transit-2026-$month.json" \
+    --formats csv --output "output/boarding/report-$month"
+done
+uv run --locked --python 3.13 civic-survey compare-waves \
+  --earlier output/boarding/report-10 --later output/boarding/report-11 \
+  --confirm-comparable --monthly-summary --output output/boarding/comparison.xlsx
+```
+
+```text
+Compared 5 of 6 cells across 2 outcomes.
+Wrote output/boarding/comparison.xlsx.
+```
+
+These rows are from the first sheet. Estimates and 95% confidence intervals
+are percentages. Change is November minus October, calculated before rounding.
+
+| Outcome | Group | October 2026 | November 2026 | Change (percentage points) |
+| --- | --- | --- | --- | ---: |
+| Waited more than 15 minutes | 02 | 27.5 (19.0 to 35.9); n=58 | 34.8 (26.0 to 43.6); n=58 | +7.3 |
+| Rated service 4 or 5 of 5 | 01 | 75.7 (69.3 to 82.2); n=60 | Suppressed | |
+| Rated service 4 or 5 of 5 | 02 | 72.2 (64.7 to 79.8); n=58 | 59.7 (50.9 to 68.5); n=58 | -12.6 |
+
 ## Prepare the input files
 
 The respondent CSV has one row per person. Include the design columns and the columns used in the report.

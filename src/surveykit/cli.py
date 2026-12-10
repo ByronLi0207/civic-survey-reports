@@ -735,6 +735,9 @@ def main(argv: list[str] | None = None) -> int:
         "--confirm-comparable", action="store_true", required=True,
         help="confirm that the populations, outcomes, groups and methods are comparable",
     )
+    comparison.add_argument(
+        "--monthly-summary", action="store_true", help="put a five-column summary first in the Excel workbook",
+    )
     comparison.add_argument("--output", required=True, type=Path, help="new .csv or .xlsx file")
     for command, help_text in (
         ("run", "run a survey wave from local CSV files"),
@@ -756,7 +759,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "compare-waves":
             from .comparison import compare_waves
 
-            paired, total, outcomes = compare_waves(args.earlier, args.later, args.output)
+            paired, total, outcomes = compare_waves(
+                args.earlier, args.later, args.output, monthly_summary=args.monthly_summary,
+            )
             label = "outcome" if outcomes == 1 else "outcomes"
             print(f"Compared {paired} of {total} cells across {outcomes} {label}.")
             print(f"Wrote {args.output}.")

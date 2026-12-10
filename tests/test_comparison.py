@@ -32,19 +32,19 @@ WORKBOOK_HEADERS = [
 ]
 
 
-def write_wave(root, wave, *, legacy=False, min_n=None):
+def write_wave(root, wave, *, legacy=False, min_n=None, confidential=False, extra_table=False):
     earlier = wave == "earlier"
     respondents = root / f"{wave}-respondents.csv"
     with respondents.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.writer(stream)
         outcomes = ["outcome"] if legacy else [WAIT, SERVICE]
-        writer.writerow(["stratum", "psu", "base_weight", "ward", *outcomes])
+        writer.writerow(["stratum", "psu", "base_weight", "ward", "route", *outcomes])
         for ward in ("01", "02", "03" if earlier else "04"):
             wait_yes = (0 if earlier else 4) if ward == "02" else (4 if earlier else 8)
             for index in range(12):
                 weight = 2 if index == 11 else 1
                 service = "" if ward == "02" and not earlier else int(index < (8 if earlier else 4))
-                row = ["all", f"{ward}-{index}", weight, ward, int(index < wait_yes)]
+                row = ["all", f"{ward}-{index}", weight, ward, ward, int(index < wait_yes)]
                 writer.writerow(row if legacy else [*row, service])
     config = root / f"{wave}-settings.json"
     settings = {
@@ -62,6 +62,12 @@ def write_wave(root, wave, *, legacy=False, min_n=None):
     }
     if not legacy:
         settings["outcomes"] = [WAIT, SERVICE] if earlier else [SERVICE, WAIT]
+    if confidential:
+        settings.update(
+            disclosure="complementary", release_profile="confidential", approved_levels={"ward": ["01", "02", "03"]},
+        )
+    if extra_table:
+        settings["domains"].append("route")
     config.write_text(json.dumps(settings), encoding="utf-8")
     bundle = root / wave
     assert main([
@@ -175,6 +181,138 @@ def test_compare_workbook_preserves_numeric_intervals_and_literal_ids(waves, tmp
         ) == 1
     finally:
         workbook.close()
+
+
+def test_monthly_summary_is_a_copyable_first_sheet(waves, tmp_path, capsys):
+    output = tmp_path / "comparison.xlsx"
+    assert main([*compare_args(waves, output), "--monthly-summary"]) == 0
+    summary, location = capsys.readouterr().out.splitlines()
+    assert summary == "Compared 4 of 10 cells across 2 outcomes."
+    assert Path(location.removeprefix("Wrote ").removesuffix(".")) == output
+    assert list(output.parent.glob("comparison.*")) == [output]
+    workbook = load_workbook(output)
+    try:
+        assert workbook.sheetnames == ["Monthly summary", "Wave comparison", "Notes"]
+        sheet = workbook.active
+        assert sheet.title == "Monthly summary"
+        assert [cell.value for cell in sheet[6]] == [
+            "Outcome", "Group", f"Earlier wave\n{EARLIER_PERIOD}", f"Later wave\n{LATER_PERIOD}",
+            "Change (percentage points)",
+        ]
+        assert sheet.auto_filter.ref == "A6:E16"
+        assert sheet.freeze_panes == "C7"
+        assert "95%" in sheet["A2"].value and "unrounded estimates" in sheet["A2"].value
+        assert "Valid n" in sheet["A3"].value and "descriptive" in sheet["A3"].value
+        assert all(label in sheet["A4"].value for label in ("earlier", "later", "estimates.csv", "manifest.json", "version"))
+        rows = {(row[0].value, row[1].value): row for row in sheet.iter_rows(min_row=7)}
+        wait = rows[WAIT, "01"]
+        assert wait[1].data_type == "s"
+        assert wait[2].value == "30.8 (1.2 to 60.3); n=12"
+        assert wait[3].value == "61.5 (27.9 to 95.2); n=12"
+        # Four additional weighted yes responses out of 13 weighted rides.
+        assert wait[4].value == pytest.approx(100 * 4 / 13)
+        assert wait[4].number_format == "+0.0;-0.0;0.0"
+        assert rows[WAIT, "02"][2].value == "Suppressed"
+        assert rows[SERVICE, "02"][3].value == "Unavailable"
+        assert rows[WAIT, "04"][2].value == "Not in this wave"
+        assert all(rows[key][4].value is None for key in ((WAIT, "02"), (SERVICE, "02"), (WAIT, "04")))
+        assert [cell.value for cell in workbook["Wave comparison"][4]] == WORKBOOK_HEADERS
+        assert workbook["Notes"].max_column == 3
+    finally:
+        workbook.close()
+
+
+def test_monthly_summary_keeps_tables_with_the_same_group_keys_distinct(tmp_path):
+    waves = (write_wave(tmp_path, "earlier", extra_table=True), write_wave(tmp_path, "later", extra_table=True))
+    output = tmp_path / "comparison.xlsx"
+    assert main([*compare_args(waves, output), "--monthly-summary"]) == 0
+    workbook = load_workbook(output)
+    try:
+        groups = [row[1] for row in workbook.active.iter_rows(min_row=7, values_only=True) if row[0] == WAIT]
+        assert "Ward\n01" in groups and "Route\n01" in groups
+        assert len(set(groups)) == len(groups)
+    finally:
+        workbook.close()
+
+
+def test_monthly_summary_labels_each_confidence_level_when_they_differ(waves, tmp_path):
+    manifest = waves[0] / "manifest.json"
+    metadata = json.loads(manifest.read_text(encoding="utf-8"))
+    metadata["analysis"]["confidence_level"] = 0.90
+    del metadata["software"]
+    manifest.write_text(json.dumps(metadata), encoding="utf-8")
+    output = tmp_path / "comparison.xlsx"
+    assert main([*compare_args(waves, output), "--monthly-summary"]) == 0
+    workbook = load_workbook(output)
+    try:
+        assert "90% earlier, 95% later" in workbook.active["A2"].value
+        assert "earlier (version unknown)" in workbook.active["A4"].value
+    finally:
+        workbook.close()
+
+
+def test_monthly_summary_respects_confidential_and_older_wave_counts(tmp_path):
+    waves = (write_wave(tmp_path, "earlier", confidential=True), write_wave(tmp_path, "later", legacy=True))
+    for bundle, retain_fake_counts in zip(waves, (True, False), strict=True):
+        estimates = bundle / "estimates.csv"
+        with estimates.open(encoding="utf-8", newline="") as stream:
+            header, *rows = csv.reader(stream)
+        column = header.index("n")
+        for row in rows:
+            if retain_fake_counts:
+                row[column] = "1,250"
+            else:
+                del row[column]
+        if not retain_fake_counts:
+            del header[column]
+        with estimates.open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(header)
+            writer.writerows(rows)
+    output = tmp_path / "comparison.xlsx"
+    assert main([*compare_args(waves, output), "--monthly-summary"]) == 0
+    workbook = load_workbook(output)
+    try:
+        row = next(row for row in workbook.active.iter_rows(min_row=7, values_only=True) if row[:2] == (WAIT, "01"))
+        assert " to " in row[2] and " to " in row[3]
+        assert "n=" not in row[2] and "n=" not in row[3]
+    finally:
+        workbook.close()
+
+
+@pytest.mark.parametrize("value", ["1,250", "12,50", "0", "12.5"])
+def test_monthly_summary_reads_published_counts_with_file_line_errors(waves, tmp_path, capsys, value):
+    estimates = waves[0] / "estimates.csv"
+    with estimates.open(encoding="utf-8", newline="") as stream:
+        header, *rows = csv.reader(stream)
+    rows[0][header.index("n")] = value
+    with estimates.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow([f" {name.upper()} " for name in header])
+        writer.writerow([])
+        writer.writerows(rows)
+    output = tmp_path / "comparison.xlsx"
+    result = main([*compare_args(waves, output), "--monthly-summary"])
+    if value == "1,250":
+        assert result == 0
+        workbook = load_workbook(output)
+        try:
+            assert workbook.active["C7"].value.endswith("n=1,250")
+        finally:
+            workbook.close()
+    else:
+        assert result == 2
+        error = capsys.readouterr().err
+        assert f"{estimates} line 3, column 'n'" in error
+        assert "whole number" in error
+        assert not output.exists()
+
+
+def test_monthly_summary_requires_an_excel_output(waves, tmp_path, capsys):
+    output = tmp_path / "comparison.csv"
+    assert main([*compare_args(waves, output), "--monthly-summary"]) == 2
+    assert "--monthly-summary requires an .xlsx output" in capsys.readouterr().err
+    assert not output.exists()
 
 
 def test_compare_cells_retain_screening_and_blank_withheld_values(waves, tmp_path):
