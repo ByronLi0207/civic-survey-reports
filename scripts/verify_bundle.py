@@ -19,21 +19,24 @@ from surveykit.cli import spreadsheet_text
 from surveykit.statistics import OVERALL_CELL_ID, OVERALL_TABLE_ID, cell_identity, table_identity
 
 
-EXPECTED_ARTIFACTS = {"board-summary.pdf", "crosstabs.pdf", "crosstabs.xlsx", "estimates.csv"}
+PDF_ARTIFACTS = {"board-summary.pdf", "crosstabs.pdf"}
 HTML_ARTIFACTS = {"board-summary.html", "crosstabs.html"}
+EXPECTED_ARTIFACTS = PDF_ARTIFACTS | {"crosstabs.xlsx", "estimates.csv"}
 ESTIMATE_FIELDS = ("estimate", "standard_error", "margin_of_error", "lower", "upper")
 WORKBOOK_FIELDS = ("Estimate", "SE (pp)", "Margin of error (pp)", "CI lower", "CI upper")
 SUPPORT_FIELDS = (
     ("Valid n", "n"), ("Missing n", "n_missing"), ("Effective n", "effective_n"),
     ("Weighted base", "weighted_base"), ("Design df", "degrees_of_freedom"),
 )
-STATUS_LABEL = {"publishable": "Published", "unreliable": "Suppressed", "unavailable": "Unavailable"}
+STATUS_LABEL = {"publishable": "Passed screening", "unreliable": "Suppressed", "unavailable": "Unavailable"}
+STATUS_FROM_LABEL = {**{label: status for status, label in STATUS_LABEL.items()}, "Published": "publishable"}
 CALIBRATION_HEADERS = ("Factor", "Level", "Before calibration", "Target", "After calibration", "Relative error")
 ADJUSTMENT_FIELDS = ("min", "p05", "median", "p95", "max")
 ADJUSTMENT_HEADERS = ("Minimum", "5th percentile", "Median", "95th percentile", "Maximum")
 WEIGHTING_LABEL = {"raking": "Raking", "supplied": "Supplied final weights"}
 DISCLOSURE_LABEL = {"precision": "Precision screening", "complementary": "Complementary suppression"}
 PUBLIC_WITHHELD_REASON = "Estimate withheld under the release policy"
+REVIEW_WARNING = "Public sharing requires a separate disclosure review."
 
 
 def compact(value: str) -> str:
@@ -205,7 +208,7 @@ def verify_calibration(workbook, manifest: dict) -> None:
             raise ValueError(f"Calibration sheet adjustment {key} differs from the manifest")
 
 
-def verify_workbook(bundle: Path, rows: list[dict], manifest: dict) -> list[tuple[str, str]]:
+def verify_workbook(bundle: Path, rows: list[dict] | None, manifest: dict) -> list[tuple[str, str]]:
     stable_ids = manifest["format_version"] >= 2
     outcomes = _outcome_labels(manifest)
     workbook = load_workbook(bundle / "crosstabs.xlsx", read_only=True)
@@ -219,6 +222,26 @@ def verify_workbook(bundle: Path, rows: list[dict], manifest: dict) -> list[tupl
             verify_calibration(workbook, manifest)
     finally:
         workbook.close()
+    if rows is None:
+        counts = Counter()
+        for row_number, xlsx in enumerate(workbook_rows, start=5):
+            status = STATUS_FROM_LABEL.get(xlsx["Status"])
+            counts[status] += 1
+            for field in WORKBOOK_FIELDS:
+                value = xlsx[field]
+                if status == "publishable" and (type(value) not in (int, float) or not isfinite(value)):
+                    raise ValueError(f"crosstabs.xlsx, Crosstabs row {row_number}, {field}: expected a finite number. Export again.")
+                if status != "publishable" and value is not None:
+                    raise ValueError(f"crosstabs.xlsx, Crosstabs row {row_number}, {field}: withheld results must be blank. Export again.")
+            if _confidential(manifest) and (
+                any(xlsx[key] is not None for key, _ in SUPPORT_FIELDS)
+                or status not in ("publishable", "unreliable")
+                or (xlsx["Reason"] or "") != ("" if status == "publishable" else PUBLIC_WITHHELD_REASON)
+            ):
+                raise ValueError(f"crosstabs.xlsx, Crosstabs row {row_number}: check support columns, Status and Reason. Export again.")
+        if not counts or dict(counts) != manifest["cell_counts"]:
+            raise ValueError("Workbook and manifest have inconsistent cell counts")
+        return []
     if len(workbook_rows) != len(rows):
         raise ValueError("Workbook and CSV cell counts differ")
     if stable_ids:
@@ -237,7 +260,7 @@ def verify_workbook(bundle: Path, rows: list[dict], manifest: dict) -> list[tupl
             (stable_ids and xlsx["Table ID"] != csv_row["table_id"])
             or spreadsheet_text(xlsx["Table"]) != csv_row["table"]
             or spreadsheet_text(xlsx["Domain"]) != csv_row["domain"]
-            or xlsx["Status"] != STATUS_LABEL[csv_row["status"]]
+            or STATUS_FROM_LABEL.get(xlsx["Status"]) != csv_row["status"]
             or (xlsx["Reason"] or "") != reason_text(csv_row)
         ):
             raise ValueError("Workbook and CSV labels, statuses or reasons differ")
@@ -334,13 +357,22 @@ def verify_board_chart(
 
 
 def verify_pdf_content(
-    bundle: Path, rows: list[dict], display_labels: list[tuple[str, str]], manifest: dict,
+    bundle: Path, rows: list[dict] | None, display_labels: list[tuple[str, str]], manifest: dict,
 ) -> None:
     board = PdfReader(bundle / "board-summary.pdf")
     if len(board.pages) != 1:
         raise ValueError("Board summary is not one page")
     text = board.pages[0].extract_text()
     board_text = compact(text)
+    if rows is None:
+        crosstabs = PdfReader(bundle / "crosstabs.pdf")
+        if not board_text:
+            raise ValueError("board-summary.pdf has no readable text. Export again.")
+        if not crosstabs.pages or not all(page.extract_text().strip() for page in crosstabs.pages):
+            raise ValueError("crosstabs.pdf has a missing or unreadable page. Export again.")
+        if _confidential(manifest) and compact("Valid responses -") not in board_text:
+            raise ValueError("Confidential board PDF exposes its valid response count")
+        return
     outcomes = _outcome_labels(manifest)
     board_rows = _primary_outcome_rows(rows, outcomes)
     overall, *subgroups = board_rows
@@ -382,11 +414,19 @@ def verify_pdf_content(
                     raise ValueError(f"Crosstab PDF is missing the {caption!r} outcome table")
                 cursor = position + len(heading)
                 previous_table = table_id
-        row_text = compact(" ".join(_crosstab_cells(row, domain, _confidential(manifest))))
-        position = crosstabs_text.find(row_text, cursor)
-        if position == -1:
+        cells = _crosstab_cells(row, domain, _confidential(manifest))
+        variants = [cells]
+        if row["status"] == "publishable":
+            variants.append((*cells[:-1], cells[-1].replace(STATUS_LABEL["publishable"], "Published", 1)))
+        matches = []
+        for variant in variants:
+            row_text = compact(" ".join(variant))
+            if (position := crosstabs_text.find(row_text, cursor)) != -1:
+                matches.append((position, len(row_text)))
+        if not matches:
             raise ValueError(f"Crosstab PDF and CSV differ for the {row['table']} / {domain} cell")
-        cursor = position + len(row_text)
+        position, length = min(matches)
+        cursor = position + length
 
 
 def _crosstab_cells(row: dict, domain: str, confidential: bool) -> tuple[str, ...]:
@@ -476,6 +516,7 @@ def _read_html_table(table: Element) -> tuple:
         raise ValueError("HTML table has an invalid caption or heading row")
     if any(cell.tag != "th" or cell.get("scope") != "col" or len(cell) for cell in head[0]):
         raise ValueError("HTML table has an invalid column heading")
+    headers = tuple(_normalize(cell.text) for cell in head[0])
     rows = []
     for row in body:
         if (
@@ -485,18 +526,29 @@ def _read_html_table(table: Element) -> tuple:
             or any(cell.tag != "td" for cell in list(row)[1:])
         ):
             raise ValueError("HTML table has an invalid data row or row heading")
-        rows.append(tuple(_normalize(cell.text) for cell in row))
+        values = tuple(_normalize(cell.text) for cell in row)
+        if headers[-1] in ("Status", "Status and reason") and values[-1] == "Published":
+            values = (*values[:-1], STATUS_LABEL["publishable"])
+        rows.append(values)
     for node in table.iter():
         if _normalize(node.tail) or (node.tag in {"table", "tr", "thead", "tbody"} and _normalize(node.text)):
             raise ValueError("HTML table contains unexpected text outside a cell")
-    return table.get("data-table-id"), _normalize(caption.text), tuple(_normalize(cell.text) for cell in head[0]), rows
+    return table.get("data-table-id"), _normalize(caption.text), headers, rows
+
+
+def _legacy_html_text(text: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    if text[-2:] == [("p", REVIEW_WARNING), ("a", "Detailed crosstabs and methods")]:
+        return [*text[:-2], text[-1]]
+    return [
+        (tag, value.removesuffix(" " + REVIEW_WARNING) if tag == "p" and value.startswith("Weighted shares with ") else value)
+        for tag, value in text
+    ]
 
 
 def _verify_html(
-    path: Path, title: str, link: str, expected_text: list[tuple[str, str]], expected_tables: list[tuple],
-) -> None:
-    from surveykit.reports import HTML_STYLES
-
+    path: Path, title: str, link: str, expected_text: list[tuple[str, str]] | None = None,
+    expected_tables: list[tuple] | None = None,
+) -> tuple[list[tuple[str, str]], list[tuple]]:
     try:
         document = _ReportHTML().parse(path)
         if document.tag != "html" or document.get("lang") != "en" or [item.tag for item in document] != ["head", "body"]:
@@ -506,7 +558,7 @@ def _verify_html(
             [item.tag for item in head] != ["meta", "meta", "title", "style"]
             or head[0].attrib != {"charset": "utf-8"}
             or head[1].attrib != {"name": "viewport", "content": "width=device-width, initial-scale=1"}
-            or head[2].text != title or head[3].text != HTML_STYLES
+            or head[2].text != title
             or [item.tag for item in body] != ["main"]
         ):
             raise ValueError("unexpected report document structure")
@@ -521,10 +573,15 @@ def _verify_html(
                 }:
                     raise ValueError("unexpected table region or accessible name")
                 table_regions.add(div[0])
-        if set(tables) != table_regions or [_read_html_table(table) for table in tables] != expected_tables:
+        actual_tables = [_read_html_table(table) for table in tables]
+        if set(tables) != table_regions or (expected_tables is not None and actual_tables != expected_tables):
             raise ValueError("table captions, headers or released values differ from the CSV and manifest")
-        if list(_html_text(body)) != [(tag, _normalize(value)) for tag, value in expected_text]:
-            raise ValueError("scope, headline or release notes differ from the CSV and manifest")
+        text = list(_html_text(body))
+        if expected_text is not None:
+            expected = [(tag, _normalize(value)) for tag, value in expected_text]
+            if text != expected and text != _legacy_html_text(expected):
+                raise ValueError("scope, headline or release notes differ from the CSV and manifest")
+        return text, actual_tables
     except (AssertionError, ValueError) as exc:
         raise ValueError(f"HTML {path.name}: {exc}") from exc
 
@@ -538,7 +595,7 @@ def _facts_text(facts) -> list[tuple[str, str]]:
 
 
 def verify_html_content(
-    bundle: Path, rows: list[dict], display_labels: list[tuple[str, str]], manifest: dict,
+    bundle: Path, rows: list[dict] | None, display_labels: list[tuple[str, str]], manifest: dict,
 ) -> None:
     from surveykit.reports import BOARD_CHART_LIMIT, _board_note, _crosstab_intro, _method_notes, _sources
 
@@ -547,8 +604,37 @@ def verify_html_content(
     title = report["title"]
     outcomes = _outcome_labels(manifest)
     board_title = next(iter(outcomes.values()), title)
+    board_path, crosstabs_path = bundle / "board-summary.html", bundle / "crosstabs.html"
+    board_heading, crosstabs_heading = f"Board brief - {board_title}", f"Survey crosstabs - {title}"
     scope = [("p", f"Population: {report['population']}"), ("p", f"Reporting period: {report['period']}")]
     confidential = _confidential(manifest)
+    if rows is None:
+        board_text, _ = _verify_html(board_path, board_heading, "crosstabs.html")
+        _, tables = _verify_html(crosstabs_path, crosstabs_heading, "board-summary.html")
+        if confidential and [
+            next_part for part, next_part in zip(board_text, board_text[1:]) if part == ("dt", "Valid responses")
+        ] != [("dd", "-")]:
+            raise ValueError("Confidential board HTML exposes its valid response count")
+        counts = Counter()
+        for table_id, caption, headers, contents in tables:
+            if table_id is None and not confidential:
+                continue  # Calibration is separate from the estimates.
+            if table_id is None or len(headers) != 10 or headers[-1] != "Status and reason":
+                raise ValueError("Crosstab HTML has an unexpected estimates table")
+            for row_number, row in enumerate(contents, start=1):
+                label, _, reason = row[-1].partition(". ")
+                status = STATUS_FROM_LABEL.get(label)
+                counts[status] += 1
+                if [value != "-" for value in row[4:9]] != [status == "publishable"] * 5:
+                    raise ValueError(f"crosstabs.html, {caption}, row {row_number}: status and estimates differ. Export again.")
+                if confidential and (
+                    row[1:4] != ("-",) * 3 or status not in ("publishable", "unreliable")
+                    or reason != ("" if status == "publishable" else PUBLIC_WITHHELD_REASON)
+                ):
+                    raise ValueError(f"crosstabs.html, {caption}, row {row_number}: check support columns, status and reason. Export again.")
+        if not counts or dict(counts) != manifest["cell_counts"]:
+            raise ValueError("Crosstab HTML and manifest have inconsistent cell counts")
+        return
     board_rows = _primary_outcome_rows(rows, outcomes)
     overall, *subgroups = board_rows
     available = overall["status"] == "publishable"
@@ -588,9 +674,9 @@ def verify_html_content(
             ("Weighting method", WEIGHTING_LABEL[analysis["weighting"]]),
             *_sources(report),
         )),
-        ("p", _board_note(report)), ("a", "Detailed crosstabs and methods"),
+        ("p", _board_note(report)), ("p", REVIEW_WARNING), ("a", "Detailed crosstabs and methods"),
     ])
-    _verify_html(bundle / "board-summary.html", f"Board brief - {board_title}", "crosstabs.html", board, board_tables)
+    _verify_html(board_path, board_heading, "crosstabs.html", board, board_tables)
 
     crosstabs = [
         ("h1", title), ("p", "Survey crosstabs"), *scope, ("a", "Board brief"), ("h2", "Crosstabs"),
@@ -616,7 +702,7 @@ def verify_html_content(
              f"{margin['relative_error']:.1e}")
             for margin in report["calibration"]
         )))
-    _verify_html(bundle / "crosstabs.html", f"Survey crosstabs - {title}", "board-summary.html", crosstabs, tables)
+    _verify_html(crosstabs_path, crosstabs_heading, "board-summary.html", crosstabs, tables)
 
 
 def verify_bundle_directory(bundle: Path, filenames: set[str]) -> None:
@@ -626,6 +712,21 @@ def verify_bundle_directory(bundle: Path, filenames: set[str]) -> None:
         raise ValueError("Bundle directory contains missing or unlisted files")
     if any(entry.is_symlink() or not entry.is_file() for entry in entries.values()):
         raise ValueError("Bundle directory members must be regular files, without symlinks")
+
+
+def _csv_display_labels(row: dict) -> tuple[str, str]:
+    table, domain = row["table"], row["domain"]
+    # CSV adds an apostrophe to formula-like fields. Use the raw identities to
+    # distinguish that prefix from an apostrophe that belongs to the label.
+    if table.startswith("'") or domain.startswith("'"):
+        factors, levels = json.loads(row["cell_id"])
+        raw_table = " x ".join(factor.replace("_", " ") for factor in factors)
+        raw_domain = " / ".join(levels)
+        if spreadsheet_text(raw_table) != raw_table:
+            table = table.removeprefix("'")
+        if spreadsheet_text(raw_domain) != raw_domain:
+            domain = domain.removeprefix("'")
+    return table, domain
 
 
 def verify(bundle: Path) -> None:
@@ -639,20 +740,40 @@ def verify(bundle: Path) -> None:
     artifacts = manifest["artifacts"]
     filenames = {item["file"] for item in artifacts}
     expected = EXPECTED_ARTIFACTS | HTML_ARTIFACTS if manifest["format_version"] >= 4 else EXPECTED_ARTIFACTS
-    if len(artifacts) != len(filenames) or filenames != expected:
-        raise ValueError("Incomplete artifact list")
+    if (
+        not filenames or len(artifacts) != len(filenames) or not filenames <= expected
+        or (manifest["format_version"] < 4 and filenames != expected)
+        or any(filenames & pair and not pair <= filenames for pair in (PDF_ARTIFACTS, HTML_ARTIFACTS))
+    ):
+        raise ValueError(f"Invalid artifact list in {manifest_path}. List each exported file once and include both PDF or HTML reports.")
     verify_bundle_directory(bundle, filenames)
     for item in artifacts:
         content = (bundle / item["file"]).read_bytes()
         if len(content) != item["bytes"] or hashlib.sha256(content).hexdigest() != item["sha256"]:
             raise ValueError(f"Integrity check failed for {item['file']}")
-    rows = verify_csv(bundle, manifest)
-    display_labels = verify_workbook(bundle, rows, manifest)
-    verify_pdf_content(bundle, rows, display_labels, manifest)
-    if manifest["format_version"] >= 4:
+    rows = verify_csv(bundle, manifest) if "estimates.csv" in filenames else None
+    if "crosstabs.xlsx" in filenames:
+        display_labels = verify_workbook(bundle, rows, manifest)
+    else:
+        display_labels = [_csv_display_labels(row) for row in rows or []]
+    if PDF_ARTIFACTS <= filenames:
+        verify_pdf_content(bundle, rows, display_labels, manifest)
+    if HTML_ARTIFACTS <= filenames:
         verify_html_content(bundle, rows, display_labels, manifest)
-    artifact_count = "four" if len(artifacts) == 4 else "six"
-    print(f"Verified bundle {bundle.name}: {artifact_count} artifacts, {len(rows)} cells, one-page board summary.")
+
+    if filenames == expected:
+        artifact_count = "four" if len(artifacts) == 4 else "six"
+    else:
+        artifact_count = str(len(artifacts))
+    checked = [f"{artifact_count} {'artifact' if len(artifacts) == 1 else 'artifacts'}"]
+    if rows is not None:
+        checked.append(f"{len(rows)} cells")
+    if PDF_ARTIFACTS <= filenames:
+        checked.append("one-page board summary")
+    if rows is None:
+        checked.append("no CSV for estimate comparisons")
+    verb = "Checked" if rows is None else "Verified"
+    print(f"{verb} bundle {bundle.name}: {', '.join(checked)}.")
 
 
 if __name__ == "__main__":

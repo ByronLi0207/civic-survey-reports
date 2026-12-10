@@ -8,7 +8,9 @@ estimates are too imprecise to report.
 Use `run` for one yes/no outcome, such as fair or poor self-rated health. Use
 `run-wave` for several outcomes from the same survey wave.
 
-![Washington crosstabs showing response counts, estimates, confidence intervals and cell statuses.](docs/crosstabs-example.png)
+![Quarterly example crosstabs showing response counts, estimates, confidence intervals and screening statuses.](docs/crosstabs-example.png)
+
+[Download the Washington Excel sample](deliverables/demo/crosstabs.xlsx?raw=1).
 
 ## Try it
 
@@ -47,7 +49,7 @@ Follow the example links for commands you can run from the repository root.
 | Report several outcomes from one survey wave | `run-wave` with `--input`, `--margins`, `--config` and `--output` | [Several outcomes](docs/details.md#report-several-outcomes-in-one-wave) |
 | Choose which files to write | `run` or `run-wave` with `--formats xlsx,csv` | [Output formats](docs/details.md#choose-output-formats) |
 | Use approved final weights | `run` with `--config examples/report-supplied.json` | [Final weights](deliverables/runbook.md#use-approved-final-weights) |
-| Check a finished report | `uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter` | [Check the bundle](deliverables/runbook.md#3-verify-before-circulating) |
+| Check the bundle from Try it (all formats by default) | `uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter` | [Check the bundle](deliverables/runbook.md#3-verify-before-circulating) |
 | Rebuild the report from the public Washington survey | `demo` | [Rebuild the case study](docs/details.md#run-the-public-case-study) |
 | Rebuild the Washington report from cached files | `demo` with `--offline --output output/demo-rerun` | [Use cached files](docs/details.md#rebuild-the-washington-report-from-cached-files) |
 

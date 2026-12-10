@@ -50,7 +50,8 @@ MAX_REPORT_LABEL_LENGTH = 240
 REPORT_FONTS = ("DejaVuLGCSans", "DejaVuLGCSans-Bold")
 WEIGHTING_LABEL = {"raking": "Raking", "supplied": "Supplied final weights"}
 RELEASE_LABEL = {"precision": "Precision screening", "complementary": "Complementary suppression"}
-STATUS = {"publishable": "Published", "unreliable": "Suppressed", "unavailable": "Unavailable"}
+STATUS = {"publishable": "Passed screening", "unreliable": "Suppressed", "unavailable": "Unavailable"}
+DISCLOSURE_REVIEW_NOTE = "Public sharing requires a separate disclosure review."
 CROSSTAB_HEADERS = (
     "Domain", "Valid n", "Missing n", "Kish n", "Estimate", "Margin of error", "SE", "CI lower", "CI upper",
     "Status and reason",
@@ -510,7 +511,7 @@ def _write_workbook(rows: list[dict], metadata: Mapping, path: Path):
     tab = workbook.create_sheet("Notes")
     _sheet_heading(tab, "Methods and sources", subtitle, (24, 104))
     _sheet_header(tab, ("Topic", "Details"))
-    notes = _method_notes(metadata)
+    notes = [("Disclosure review", DISCLOSURE_REVIEW_NOTE), *_method_notes(metadata)]
     _sheet_rows(tab, notes, {}, {1, 2})
     for row_number, (_, note) in enumerate(notes, 5):
         tab.row_dimensions[row_number].height = min(400, max(24, 16 * ceil(len(note) / 92) + 5))
@@ -630,7 +631,7 @@ def _crosstab_intro(metadata: Mapping) -> str:
         if metadata.get("release_profile") == "confidential"
         else "Suppressed or unavailable estimates show support counts and a reason."
     )
-    return f"Weighted shares with {_confidence(metadata)} confidence intervals. {release_note}"
+    return f"Weighted shares with {_confidence(metadata)} confidence intervals. {release_note} {DISCLOSURE_REVIEW_NOTE}"
 
 
 def _display_calibration_row(row: tuple) -> tuple:
@@ -929,6 +930,7 @@ def _write_board(groups: dict[str, list[dict]], chart_id: str | None, metadata: 
     _text(page, 313, 127, "Weighting method", 9, SLATE, bold=True)
     _text(page, 414, 127, _weighting_method(metadata), 9, INK)
     _draw_paragraphs(page, note, 48, 113)
+    _text(page, 48, 63, DISCLOSURE_REVIEW_NOTE, 9, SLATE)
     page.setStrokeColor(_color(LINE))
     page.line(48, 57, 564, 57)
     _draw_paragraphs(page, sources, 48, 45)
@@ -1026,7 +1028,8 @@ def _write_board_html(
         *_sources(metadata),
     )))
     sections.append(
-        f'<p>{escape_html(_board_note(metadata))}</p><p><a href="crosstabs.html">Detailed crosstabs and methods</a></p>'
+        f'<p>{escape_html(_board_note(metadata))}</p><p>{escape_html(DISCLOSURE_REVIEW_NOTE)}</p>'
+        '<p><a href="crosstabs.html">Detailed crosstabs and methods</a></p>'
         "</section>"
     )
     _write_html(path, "Board brief", metadata, sections)

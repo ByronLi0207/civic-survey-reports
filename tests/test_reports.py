@@ -67,7 +67,7 @@ def test_public_workbook_preserves_numeric_results_and_flags(tmp_path):
     assert records[0]["Estimate"] == 0.185
     assert records[0]["Margin of error (pp)"] == 5.0
     assert records[0]["Valid n"] == 231
-    assert records[0]["Status"] == "Published"
+    assert records[0]["Status"] == "Passed screening"
     for record in records[-2:]:
         for field in ("Estimate", "SE (pp)", "Margin of error (pp)", "CI lower", "CI upper"):
             assert record[field] is None
@@ -82,6 +82,28 @@ def test_public_workbook_preserves_numeric_results_and_flags(tmp_path):
     with ZipFile(files["crosstabs_xlsx"]) as archive:
         theme = fromstring(archive.read("xl/theme/theme1.xml"))
         assert all(value.isascii() for node in theme.iter() for value in node.attrib.values())
+
+
+def test_report_attachments_distinguish_screening_from_public_sharing(tmp_path):
+    files = write_reports(estimates(), {}, tmp_path, include_html=True)
+    warning = "Public sharing requires a separate disclosure review."
+    workbook = load_workbook(files["crosstabs_xlsx"], read_only=True)
+    try:
+        assert workbook["Crosstabs"]["M5"].value == "Passed screening"
+        assert any(warning in row for row in workbook["Notes"].values)
+    finally:
+        workbook.close()
+    for name in ("crosstabs_html", "board_summary_html"):
+        html = files[name].read_text(encoding="utf-8")
+        assert "Passed screening" in html
+        assert "Published" not in html
+        assert warning in html
+    for name in ("crosstabs_pdf", "board_summary_pdf"):
+        text = " ".join(" ".join(page.extract_text().split()) for page in PdfReader(files[name]).pages)
+        assert warning in text
+        assert "Published" not in text
+        if name == "crosstabs_pdf":
+            assert "Passed screening" in text
 
 
 @pytest.mark.parametrize(

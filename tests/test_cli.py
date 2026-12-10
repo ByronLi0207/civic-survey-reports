@@ -87,6 +87,43 @@ def test_run_identifies_unsupported_title_and_leaves_no_partial_reports(tmp_path
     assert list(tmp_path.iterdir()) == [config]
 
 
+def test_run_reports_xlsx_control_character_in_source_settings(tmp_path, capsys):
+    settings = json.loads((EXAMPLES / "report-supplied.json").read_text(encoding="utf-8"))
+    settings["title"] = "Library access\u000bOctober-November 2026"
+    config = tmp_path / "paste.json"
+    config.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    bundle = tmp_path / "paste"
+    args = [
+        "run", "--input", str(EXAMPLES / "quarter.csv"), "--config", str(config),
+        "--output", str(bundle), "--formats",
+    ]
+
+    assert main([*args, "xlsx,csv"]) == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "paste.json' line 2, column 27" in result.err
+    assert "field 'title'" in result.err
+    assert "U+000B" in result.err
+    assert "remove it or replace it" in result.err
+    assert not bundle.exists()
+
+    assert main([*args, "csv"]) == 0
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["report"]["title"] == settings["title"]
+
+
+def test_run_reports_xlsx_control_character_in_source_category(tmp_path, capsys):
+    source = tmp_path / "respondents.csv"
+    source.write_bytes((EXAMPLES / "quarter.csv").read_bytes().replace(b"Main service area", b"Main\x0c service area"))
+    bundle = tmp_path / "quarter"
+
+    assert call_custom(bundle, respondents=source) == 2
+    error = capsys.readouterr().err
+    assert "respondents CSV 'respondents.csv' line 3, column 'service_area'" in error
+    assert "U+000C" in error
+    assert not bundle.exists()
+
+
 def test_custom_input_accepts_spreadsheet_headers_and_named_extra_columns(tmp_path):
     clean = (EXAMPLES / "quarter.csv").read_text(encoding="utf-8")
     header, rows = clean.split("\n", 1)

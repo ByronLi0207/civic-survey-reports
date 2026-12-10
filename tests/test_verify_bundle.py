@@ -11,7 +11,7 @@ from openpyxl import load_workbook
 from pypdf import PdfReader
 
 from surveykit.cli import main
-from surveykit.reports import write_reports
+from surveykit.reports import HTML_STYLES, write_reports
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +64,45 @@ def _update_artifact_hash(bundle, filename):
     entry = next(item for item in manifest["artifacts"] if item["file"] == filename)
     entry.update(sha256=hashlib.sha256(content).hexdigest(), bytes=len(content))
     path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+@pytest.mark.parametrize("formats", ["xlsx,csv", "csv", "xlsx", "pdf", "html", "csv,pdf", "csv,html"])
+def test_verifier_checks_selected_formats(tmp_path, formats):
+    bundle = tmp_path / "tables"
+    config, responses = "report-tables.json", "service-area-tables.csv"
+    if "pdf" in formats:
+        config, responses = "report-supplied.json", "quarter.csv"
+    assert main([
+        "run", "--input", str(EXAMPLES / responses),
+        "--config", str(EXAMPLES / config), "--formats", formats, "--output", str(bundle),
+    ]) == 0
+    result = _verify(bundle)
+    assert result.returncode == 0, result.stderr
+    if "csv" in formats:
+        assert result.stdout.startswith("Verified bundle tables:")
+    else:
+        assert result.stdout.startswith("Checked bundle tables:")
+        assert "no CSV for estimate comparisons" in result.stdout
+
+    item = next(path for path in sorted(bundle.iterdir()) if path.name != "manifest.json")
+    with item.open("ab") as stream:
+        stream.write(b"changed")
+    result = _verify(bundle)
+    assert result.returncode != 0, result.stdout
+    assert f"Integrity check failed for {item.name}" in result.stderr
+
+
+def test_verifier_accepts_rehashed_html_with_different_css(bundle):
+    path = bundle / "board-summary.html"
+    original = path.read_text(encoding="utf-8")
+    assert f"<style>{HTML_STYLES}</style>" in original
+    updated = original.replace("#142b40", "#142b41", 1)
+    assert updated != original
+    path.write_text(updated, encoding="utf-8")
+    _update_artifact_hash(bundle, path.name)
+
+    result = _verify(bundle)
+    assert result.returncode == 0, result.stderr
 
 
 def _report_rows(bundle):

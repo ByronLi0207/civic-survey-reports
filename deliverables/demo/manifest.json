@@ -43,8 +43,8 @@
       "The survey covers noninstitutionalized adults. The civilian population controls can include institutional residents.",
       "The demo rakes the CDC pre-raking design weights to age and sex. CDC uses additional controls for its published weights.",
       "Race and ethnicity are reporting domains. They are excluded from the calibration controls.",
-      "Publication requires at least 30 responses, 30 effective responses and 8 domain design degrees of freedom. The maximum untrimmed interval width is 30%.",
-      "Precision flags screen statistical reliability. Overlapping published cells can reveal some withheld estimates by differencing.",
+      "Screening requires at least 30 responses, 30 effective responses and 8 domain design degrees of freedom. The maximum untrimmed interval width is 30%.",
+      "Precision flags screen statistical reliability. Overlapping displayed cells can reveal some withheld estimates by differencing.",
       "Singleton PSU policy is average. The input design has 3 singleton strata."
     ],
     "board_note": "The Census civilian controls can include adults in institutions. Intervals show sampling uncertainty. Use the crosstabs to check subgroup coverage and the reasons for withholding estimates.",
@@ -175,28 +175,28 @@
   "artifacts": [
     {
       "file": "board-summary.html",
-      "bytes": 3126,
-      "sha256": "9631fbe32c3fbfa36c893c4157d50e9bfc05eaf6cfb72cac4b3f6adf909216fd"
+      "bytes": 3214,
+      "sha256": "e59beaf50c6ecd925fe1a42927a6514f5fa6d8eb85ddf5b09c61c6e216eda383"
     },
     {
       "file": "board-summary.pdf",
-      "bytes": 45615,
-      "sha256": "6c22537655d7d70a9ff7bbd2c40305020dd8e568e25d6fc233e24416f9a01438"
+      "bytes": 45672,
+      "sha256": "f082bc73c73a38de92a6e0f8eefd0e6b3f7fa029ab3f11b08102e81efb8e7a70"
     },
     {
       "file": "crosstabs.html",
-      "bytes": 19573,
-      "sha256": "fe9018f1b2ab2732b0cf1574a0ec21bf097bdae2a08de36492fac5d480defe71"
+      "bytes": 20010,
+      "sha256": "7a087084a88e7a41e3cf60f1e7cf6f5cda8a3bed65f9ef0cca614037c1ee4014"
     },
     {
       "file": "crosstabs.pdf",
-      "bytes": 61636,
-      "sha256": "b1e225ecf9af115b505be2b8184ba9feb1bcff07b634e15d1274b3dd513a95c7"
+      "bytes": 61731,
+      "sha256": "00e17789690588318cf77a770fdb9c82c2b26b99f00089e904a3aa1a0ff3d21c"
     },
     {
       "file": "crosstabs.xlsx",
-      "bytes": 19564,
-      "sha256": "fc8dde38eaca81dc4895ac154f0efda378570f5468bf2418286d41d8020f5922"
+      "bytes": 19623,
+      "sha256": "bf0dc2469ac8c1693b08572f87531185e4170a4543a6fe2da26b967f730d3721"
     },
     {
       "file": "estimates.csv",

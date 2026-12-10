@@ -126,17 +126,11 @@ See output/service-area-tables/manifest.json for the file list.
 
 - Weights are raked (iterative proportional fitting) to the supplied margins. Final weights that have already been approved can be used unchanged instead.
 - Standard errors use Taylor linearization for a stratified, clustered sample and take the calibration into account. Intervals are 95% t-based Wald intervals.
-- A cell is withheld when its estimate is too imprecise or its sample too small. An optional stricter setting also withholds cells that could be worked out from the published ones.
+- A cell is withheld when its estimate is too imprecise or its sample too small. An optional stricter setting also withholds cells that could be worked out from the displayed estimates.
 
 The estimator and its numerical checks against the R `survey` package are described in [docs/statistical-method.md](statistical-method.md).
 
 ## Washington case study
-
-See the [board brief PDF](../deliverables/demo/board-summary.pdf), [Excel crosstabs](../deliverables/demo/crosstabs.xlsx) or [HTML crosstabs](../deliverables/demo/crosstabs.html) for the 2024 Washington survey.
-
-Among the same 25,743 valid responses, the estimate for fair or poor health was 16.06% after calibration to Census age and sex totals and 17.23% with CDC's published final weights. The difference was 1.17 percentage points. [Case study and rebuild instructions](#run-the-public-case-study)
-
-![Washington crosstabs showing response counts, estimates, confidence intervals and cell statuses.](crosstabs-example.png)
 
 The 2024 Behavioral Risk Factor Surveillance System (BRFSS) telephone survey covers noninstitutionalized Washington adults. Of 25,800 design records, 25,743 had valid health responses. The other 57 records stayed in the design and calibration. Precision screening withheld 5 of 60 table cells. The Census civilian controls can include adults in institutions. [Data sources and survey coverage](data-sources.md)
 
@@ -147,21 +141,14 @@ The 2024 Behavioral Risk Factor Surveillance System (BRFSS) telephone survey cov
 
 The estimates differ by 1.17 percentage points. The custom estimate has a 95% confidence interval of 15.6% to 16.6%. CDC uses additional calibration controls. [CDC benchmark and verification](data-sources.md#published-cdc-benchmark)
 
-The board chart uses the age-group estimates and intervals below.
-
-| Age group | Estimate | 95% confidence interval |
-| --- | ---: | ---: |
-| 18–34 | 13.6% | 12.5%–14.7% |
-| 35–49 | 14.8% | 13.8%–15.8% |
-| 50–64 | 18.5% | 17.5%–19.5% |
-| 65+ | 18.4% | 17.5%–19.3% |
-
 | Sample deliverable | Use |
 | --- | --- |
-| [Board brief PDF](../deliverables/demo/board-summary.pdf) and [HTML](../deliverables/demo/board-summary.html) | Headline estimate, uncertainty and age-group results |
-| [Crosstab PDF](../deliverables/demo/crosstabs.pdf) and [HTML](../deliverables/demo/crosstabs.html) | Overall, age, sex, race and ethnicity breakdowns and crossed cells |
-| [Excel workbook](../deliverables/demo/crosstabs.xlsx) | Filterable numeric cells, release flags, calibration checks and methods |
-| [Aggregate CSV](../deliverables/demo/estimates.csv) and [run manifest](../deliverables/demo/manifest.json) | Analysis-ready release values, data provenance, input hashes and artifact hashes |
+| [Board brief PDF](../deliverables/demo/board-summary.pdf) and [HTML (download and open)](../deliverables/demo/board-summary.html) | Headline estimate, uncertainty and age-group results |
+| [Crosstab PDF](../deliverables/demo/crosstabs.pdf) and [HTML (download and open)](../deliverables/demo/crosstabs.html) | Overall, age, sex, race and ethnicity breakdowns and crossed cells |
+| [Excel workbook](../deliverables/demo/crosstabs.xlsx) | Filterable numeric cells, screening statuses, calibration checks and methods |
+| [Aggregate CSV](../deliverables/demo/estimates.csv) and [run manifest](../deliverables/demo/manifest.json) | Screened estimates, data provenance, input hashes and artifact hashes |
+
+On GitHub, use **Download raw file** for each HTML file. Save both in the same folder and open either one in a browser to follow the links between them.
 
 The [numeric checks](statistical-method.md#independent-reference) compare the sample with R survey and the published CDC result.
 

@@ -100,7 +100,7 @@ def test_confidential_release_redacts_support_across_files(tmp_path, capsys):
     for row in sheet[4:]:
         cells = dict(zip(sheet[3], row))
         assert all(cells.get(name) is None for name in ("Valid n", "Missing n", "Weighted base", "Effective n", "Design df"))
-        if cells["Status"] != "Published":
+        if cells["Status"] != "Passed screening":
             assert cells["Reason"] == "Estimate withheld under the release policy"
     workbook.close()
 

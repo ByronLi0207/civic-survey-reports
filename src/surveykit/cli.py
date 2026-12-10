@@ -35,6 +35,48 @@ CALIBRATION_OPTIONS = {"tolerance": 1e-9, "max_iterations": 1000}
 DEFAULT_FORMATS = frozenset({"xlsx", "csv", "pdf", "html"})
 GROUPED_NUMBER = re.compile(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?")
 CSV_FIELD_BEFORE_COMMA = re.compile(r'(?:(?:[^",\r\n][^,\r\n]*)?|"(?:[^"]|"")*"),')
+# XLSX uses XML 1.0. Tabs, line feeds and carriage returns are allowed.
+XLSX_INVALID_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+XLSX_SETTINGS_FIELDS = {
+    *DISPLAY_FIELDS, "margins_source", "weights_source", "analysis_notes", "domains", "approved_levels", "outcomes",
+}
+JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
+# Match the source representation of one decoded character, including surrogate pairs.
+JSON_CHAR = re.compile(r"\\u[Dd][89AaBb]..\\u[Dd][CcDdEeFf]..|\\u....|\\.|[^\\]")
+
+
+def _xlsx_text_error(location: str, character: str) -> ValueError:
+    return ValueError(
+        f"{location}: U+{ord(character):04X} cannot be written to XLSX; "
+        "remove it or replace it with a space or regular line break"
+    )
+
+
+def _validate_xlsx_settings(content: bytes, filename: str) -> None:
+    # The JSON has already been parsed. Decode the original text to locate bad values.
+    text = content.decode(json.detect_encoding(content), errors="surrogatepass")
+    decoder = json.JSONDecoder()
+    offset = re.match(r"\s*\{\s*", text).end()
+    while text[offset] != "}":
+        field, end = decoder.raw_decode(text, offset)
+        start = re.compile(r"\s*:\s*").match(text, end).end()
+        _, end = decoder.raw_decode(text, start)
+        if field in XLSX_SETTINGS_FIELDS:
+            for token in JSON_STRING.finditer(text, start, end):
+                invalid = XLSX_INVALID_TEXT.search(decoder.decode(token[0]))
+                if invalid is not None:
+                    characters = JSON_CHAR.finditer(token[0], 1, len(token[0]) - 1)
+                    character = next(match for index, match in enumerate(characters) if index == invalid.start())
+                    position = token.start() + character.start()
+                    lines = re.split(r"\r\n|\r|\n", text[:position])
+                    location = (
+                        f"settings JSON {filename!r} line {len(lines)}, column {len(lines[-1]) + 1}, field {field!r}"
+                    )
+                    raise _xlsx_text_error(location, invalid[0])
+        separator = re.compile(r"\s*,\s*").match(text, end)
+        if separator is None:
+            return
+        offset = separator.end()
 
 
 def fingerprint(content: bytes) -> dict:
@@ -153,6 +195,7 @@ def _positive_csv_number(text: str, location: str) -> float:
 
 def read_margins(
     path: Path, *, content: bytes | None = None, fold_columns: bool = False, identify_file: bool = False,
+    xlsx_labels: bool = False,
 ) -> dict[str, dict[str, float]]:
     filename = f"margins CSV {path.name!r}" if identify_file else "margins CSV"
     header_line, header, rows = read_csv(
@@ -171,6 +214,10 @@ def read_margins(
             raise ValueError(f"{location}, column 'factor': expected a categorical column name")
         if not level:
             raise ValueError(f"{location}, column 'level': enter a category label that matches the respondent data")
+        if xlsx_labels:
+            for column, label in (("factor", factor), ("level", level)):
+                if invalid := XLSX_INVALID_TEXT.search(label):
+                    raise _xlsx_text_error(f"margins CSV {path.name!r} line {line}, column {column!r}", invalid[0])
         levels = margins.setdefault(factor, {})
         if level in levels:
             raise ValueError(f"{location}, column 'level': duplicate margin for {factor} / {level}")
@@ -180,8 +227,10 @@ def read_margins(
 
 def read_respondents(
     content: bytes, *, outcomes: list[str] | None = None, factors=(), path: Path | None = None,
+    identify_file: bool = True, xlsx_labels=(),
 ) -> pd.DataFrame:
-    filename = f"respondents CSV {path.name!r}" if path is not None else "respondents CSV"
+    source = f"respondents CSV {path.name!r}" if path is not None else "respondents CSV"
+    filename = source if identify_file else "respondents CSV"
     header_line, header, rows = read_csv(content, filename, fold_columns=outcomes is not None)
     location = f"{filename} line {header_line}"
     if "weight" in header:
@@ -199,6 +248,9 @@ def read_respondents(
         for name in categorical:
             if not row[indices[name]]:
                 raise ValueError(f"{location}, column {name!r}: enter a category label using the source data")
+        for name in xlsx_labels:
+            if invalid := XLSX_INVALID_TEXT.search(row[indices[name]]):
+                raise _xlsx_text_error(f"{source} line {line}, column {name!r}", invalid[0])
         for name, label in names.items():
             index = indices[name]
             value = row[index]
@@ -496,13 +548,13 @@ def build_bundle(
     if disclosure == "complementary":
         disclosure_note = (
             "Complementary suppression screens exact recovery of withheld weighted numerators assuming "
-            "the released rates and their weighted bases are known. Confidential releases require a separate disclosure review."
+            "the displayed rates and their weighted bases are known."
         )
         if outcomes is not None:
             disclosure_note += " The screen is run separately for each outcome."
     else:
         disclosure_note = (
-            "Precision flags screen statistical reliability. Overlapping published cells can reveal "
+            "Precision flags screen statistical reliability. Overlapping displayed cells can reveal "
             "some withheld estimates by differencing."
         )
     sizes = frame[["stratum", "psu"]].drop_duplicates().groupby("stratum").size()
@@ -510,7 +562,7 @@ def build_bundle(
     public_notes = [
         *metadata["analysis_notes"],
         (
-            "Publication requires at least "
+            "Screening requires at least "
             f"{rule_values['min_n']} responses, {rule_values['min_effective_n']:g} effective responses "
             f"and {rule_values['min_degrees_of_freedom']} domain design degrees of freedom. "
             f"The maximum untrimmed interval width is {100 * rule_values['max_ci_width']:g}%."
@@ -672,21 +724,32 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("--margins is required with raking")
             if weighting == "supplied" and args.margins is not None:
                 raise ValueError("--margins is only used with raking")
+            xlsx = "xlsx" in (formats or DEFAULT_FORMATS)
+            visible_categories = xlsx and raw.get("release_profile") != "confidential"
             inputs = {"settings": fingerprint(config)}
             margins = None
             if args.margins is not None:
                 controls = args.margins.read_bytes()
-                margins = read_margins(args.margins, content=controls, fold_columns=wave, identify_file=formats is not None)
+                margins = read_margins(
+                    args.margins, content=controls, fold_columns=wave, identify_file=formats is not None,
+                    xlsx_labels=visible_categories,
+                )
                 inputs["controls"] = fingerprint(controls)
             settings = parse_settings(raw, margins)
             metadata, domains, _, _ = settings
+            if xlsx:
+                _validate_xlsx_settings(config, args.config.name)
             factors = dict.fromkeys(margins or {})
-            for domain in domains:
-                factors.update(dict.fromkeys((domain,) if isinstance(domain, str) else domain))
+            reporting_factors = dict.fromkeys(
+                factor for domain in domains for factor in ((domain,) if isinstance(domain, str) else domain)
+            )
+            xlsx_labels = reporting_factors if visible_categories else ()
+            factors.update(reporting_factors)
             respondents = args.input.read_bytes()
             frame = read_respondents(
                 respondents, outcomes=metadata.get("outcomes"), factors=factors,
-                path=args.input if formats is not None else None,
+                path=args.input, identify_file=formats is not None,
+                xlsx_labels=xlsx_labels,
             )
             inputs = {"respondents": {**fingerprint(respondents), "rows": len(frame)}, **inputs}
         manifest = build_bundle(
