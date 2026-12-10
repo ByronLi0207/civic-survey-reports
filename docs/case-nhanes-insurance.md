@@ -3,29 +3,37 @@
 A public health analyst wants to know what share of U.S. residents lacked health insurance at their interview, overall and by age. Use CDC/NCHS NHANES from August 2021 to August 2023. The survey covers the civilian noninstitutionalized population. [Demographics codebook](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/DEMO_L.htm) · [Insurance codebook](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/HIQ_L.htm)
 Downloaded December 10, 2026. These are federal public-use data. Credit CDC/NCHS and use the records for statistical reporting and analysis. [Public-domain guidance](https://wwwn.cdc.gov/nchs/NHANES/NhanesCitation.aspx) · [Data User Agreement](https://www.cdc.gov/nchs/policy/data-user-agreement.html)
 
-Clone and set up the tool as in [Try it](../README.md#try-it). From the directory containing that clone, start a new analysis directory and download the two SAS transport files.
+## Prepare the NHANES inputs
+
+From the repository root, follow the steps below to create `output/nhanes-insurance/nhanes-insurance.csv` and `output/nhanes-insurance/nhanes-insurance.json`.
+
+Download the two SAS transport files.
 
 ```sh
-mkdir nhanes-insurance
-cd nhanes-insurance
-curl -fLO https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/DEMO_L.xpt
-curl -fLO https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/HIQ_L.xpt
+mkdir -p output/nhanes-insurance
+curl -fLo output/nhanes-insurance/DEMO_L.xpt https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/DEMO_L.xpt
+curl -fLo output/nhanes-insurance/HIQ_L.xpt https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/HIQ_L.xpt
 ```
 
-Save this as `prepare-nhanes.py`. Use the published interview weight without raking. Keep refusals, unknown answers and missing answers in the design with a blank outcome. Pandas comes with the tool.
+Save this as `output/nhanes-insurance/prepare-nhanes.py`. Use the published interview weight without raking. Keep refusals, unknown answers and missing answers in the design with a blank outcome. Pandas comes with the tool.
 
 ```python
+from pathlib import Path
+
 import pandas as pd
-demo = pd.read_sas("DEMO_L.xpt")
-insurance = pd.read_sas("HIQ_L.xpt")[["SEQN", "HIQ011"]]
+
+folder = Path(__file__).parent
+demo = pd.read_sas(folder / "DEMO_L.xpt")
+insurance = pd.read_sas(folder / "HIQ_L.xpt")[["SEQN", "HIQ011"]]
 sample = demo.merge(insurance, on="SEQN", how="left", validate="one_to_one")
 sample = sample.rename(columns={"SDMVSTRA": "stratum", "SDMVPSU": "psu", "WTINT2YR": "base_weight"})
 sample["age_group"] = pd.cut(sample["RIDAGEYR"], [-1, 17, 64, float("inf")], labels=["0-17", "18-64", "65+"])
 sample["outcome"] = sample["HIQ011"].map({1: 0, 2: 1})
-sample[["stratum", "psu", "base_weight", "outcome", "age_group"]].to_csv("nhanes-insurance.csv", index=False)
+columns = ["stratum", "psu", "base_weight", "outcome", "age_group"]
+sample[columns].to_csv(folder / "nhanes-insurance.csv", index=False)
 ```
 
-Save `nhanes-insurance.json` in the same directory.
+Save this as `output/nhanes-insurance/nhanes-insurance.json`.
 
 ```json
 {
@@ -38,17 +46,18 @@ Save `nhanes-insurance.json` in the same directory.
 ```
 
 ```sh
-uv run --project ../civic-survey-reports --locked --python 3.13 python prepare-nhanes.py
-uv run --project ../civic-survey-reports --locked --python 3.13 civic-survey run \
-  --input nhanes-insurance.csv --config nhanes-insurance.json --output insurance-report
-cut -d, -f2-4,6,9,10 insurance-report/estimates.csv
+uv run --locked --python 3.13 python output/nhanes-insurance/prepare-nhanes.py
+uv run --locked --python 3.13 civic-survey run \
+  --input output/nhanes-insurance/nhanes-insurance.csv \
+  --config output/nhanes-insurance/nhanes-insurance.json --output output/nhanes-insurance/report
+cut -d, -f2-4,6,9,10 output/nhanes-insurance/report/estimates.csv
 ```
 
 ```text
 Precision screening kept 4 of 4 cells.
-Open insurance-report/crosstabs.xlsx to review the estimates.
+Open output/nhanes-insurance/report/crosstabs.xlsx to review the estimates.
 Public sharing requires a separate disclosure review.
-See insurance-report/manifest.json for the file list.
+See output/nhanes-insurance/report/manifest.json for the file list.
 domain,n,n_missing,estimate,lower,upper
 All respondents,11871,62,0.08328878625216399,0.06396588925982585,0.10261168324450212
 0-17,3759,21,0.040579264540629795,0.03129825568416623,0.04986027339709336

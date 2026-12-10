@@ -39,21 +39,21 @@ each cell. The manifest lists the files in the report.
 
 ## More commands
 
-Follow the example links for commands you can run from the repository root.
+Run these commands from the repository root. Follow the example links for setup.
 
-| Task | Command outline | Example |
+| Task | Command | Example |
 | --- | --- | --- |
-| Hide rates that can be worked out from other cells | `run` with `--config examples/report-complementary.json --output output/quarter-complementary` | [Hide related rates](docs/details.md#hide-rates-that-can-be-worked-out-from-other-cells) |
-| Prepare a confidential export | `run` with `--config examples/report-confidential.json` | [Confidential export](docs/details.md#prepare-a-confidential-export) |
-| Save private diagnostics | `run` with `--config examples/report-confidential.json --analyst-diagnostics output/private/quarter-diagnostics.json` | [Private diagnostics](docs/details.md#save-private-diagnostics) |
-| Report several outcomes from one survey wave | `run-wave` with `--input`, `--margins`, `--config` and `--output` | [Several outcomes](docs/details.md#report-several-outcomes-in-one-wave) |
-| Compare estimates from two survey waves | `compare-waves` with `--earlier`, `--later`, `--confirm-comparable` and `--output` | [Wave comparison](docs/details.md#compare-two-survey-waves) |
-| Choose which files to write | `run` or `run-wave` with `--formats xlsx,csv` | [Output formats](docs/details.md#choose-output-formats) |
-| Use approved final weights | `run` with `--config examples/report-supplied.json` and omit `--margins` | [Final weights](deliverables/runbook.md#use-approved-final-weights) |
+| Hide rates that can be worked out from other cells | `uv run --locked --python 3.13 civic-survey run --input examples/quarter.csv --margins examples/margins.csv --config examples/report-complementary.json --output output/quarter-complementary` | [Hide related rates](docs/details.md#hide-rates-that-can-be-worked-out-from-other-cells) |
+| Prepare a confidential export | `uv run --locked --python 3.13 civic-survey run --input examples/quarter.csv --margins examples/margins.csv --config examples/report-confidential.json --output output/quarter-confidential` | [Confidential export](docs/details.md#prepare-a-confidential-export) |
+| Save private diagnostics | `uv run --locked --python 3.13 civic-survey run --input examples/quarter.csv --margins examples/margins.csv --config examples/report-confidential.json --output output/quarter-confidential-debug --analyst-diagnostics output/private/quarter-diagnostics.json` | [Private diagnostics](docs/details.md#save-private-diagnostics) |
+| Report several outcomes from one survey wave | `uv run --locked --python 3.13 civic-survey run-wave --input examples/wave.csv --margins examples/wave-margins.csv --config examples/wave.json --output output/wave` | [Several outcomes](docs/details.md#report-several-outcomes-in-one-wave) |
+| Compare estimates from two survey waves | `uv run --locked --python 3.13 civic-survey compare-waves --earlier output/transit/report-10 --later output/transit/report-11 --confirm-comparable --output output/transit/comparison.csv` | [Prepare the waves](docs/details.md#compare-two-survey-waves) |
+| Choose which files to write | `uv run --locked --python 3.13 civic-survey run --input examples/service-area-tables.csv --config examples/report-tables.json --formats xlsx,csv --output output/service-area-tables` | [Output formats](docs/details.md#choose-output-formats) |
+| Use approved final weights | `uv run --locked --python 3.13 civic-survey run --input examples/quarter.csv --config examples/report-supplied.json --output output/quarter-supplied` | [Final weights](deliverables/runbook.md#use-approved-final-weights) |
 | Check the bundle from Try it (all formats by default) | `uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter` | [Check the bundle](deliverables/runbook.md#3-verify-before-circulating) |
-| Rebuild the report from the public Washington survey | `demo` | [Rebuild the case study](docs/details.md#run-the-public-case-study) |
-| Rebuild the Washington report from cached files | `demo` with `--offline --output output/demo-rerun` | [Use cached files](docs/details.md#rebuild-the-washington-report-from-cached-files) |
-| Estimate the share without health insurance by age | `run` with NHANES interview weights | [NHANES case study](docs/case-nhanes-insurance.md) |
+| Rebuild the report from the public Washington survey | `uv run --locked --python 3.13 civic-survey demo` | [Rebuild the case study](docs/details.md#run-the-public-case-study) |
+| Rebuild the Washington report from cached files | `uv run --offline --locked --python 3.13 civic-survey demo --offline --output output/demo-rerun` | [Use cached files](docs/details.md#rebuild-the-washington-report-from-cached-files) |
+| Estimate the share without health insurance by age | `uv run --locked --python 3.13 civic-survey run --input output/nhanes-insurance/nhanes-insurance.csv --config output/nhanes-insurance/nhanes-insurance.json --output output/nhanes-insurance/report` | [Prepare the NHANES inputs](docs/case-nhanes-insurance.md#prepare-the-nhanes-inputs) |
 
 ## Input
 

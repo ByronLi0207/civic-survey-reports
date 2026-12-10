@@ -78,12 +78,15 @@ List the binary columns in `outcomes` in the settings file. Calibration uses the
 
 ## Compare two survey waves
 
-Use the report directory from each `run-wave` or `run` with its original
-`manifest.json` and `estimates.csv` together. The command accepts format 4
-and 5 bundles. Check that the two waves cover comparable populations, outcome
-definitions, group boundaries and methods before passing `--confirm-comparable`.
-Keep outcome labels and raw group keys consistent across waves. For a
-single-outcome `run`, the report title is the outcome label.
+From the repository root, run the preparation and `run-wave` commands below to
+create `output/transit/report-10` and `output/transit/report-11`.
+
+For other surveys, keep each `run-wave` or `run` bundle's original
+`manifest.json` and `estimates.csv` together. The command accepts format 4 and 5
+bundles. Check that the waves cover comparable populations, outcome definitions,
+group boundaries and methods before passing `--confirm-comparable`. Keep outcome
+labels and raw group keys consistent. For `run`, the report title is the
+outcome label.
 
 The [synthetic transit fieldwork](../examples/transit-fieldwork.csv) has 64
 interviews each for October and November 2026. Final weights represent rider
@@ -109,18 +112,22 @@ Compared 6 of 10 cells across 2 outcomes.
 Wrote output/transit/comparison.csv.
 ```
 
-| Outcome | Group | October 2026 (95% interval) | November 2026 (95% interval) | Change (percentage points) |
+Estimates and 95% confidence intervals are percentages. Change is later minus
+earlier, calculated before rounding the estimates.
+
+| Outcome | Group | October 2026 | November 2026 | Change (percentage points) |
 | --- | --- | --- | --- | ---: |
-| Waited more than 15 minutes | All respondents | 42.2% (21.9% to 62.6%) | 28.6% (9.2% to 47.9%) | -13.6 |
-| Waited more than 15 minutes | East | 35.3% (0.0% to 71.0%) | Suppressed | |
-| Rated service 4 or 5 of 5 | All respondents | 60.6% (33.9% to 87.2%) | 70.3% (41.6% to 99.0%) | +9.8 |
+| Waited more than 15 minutes | All respondents | 42.2 (21.9 to 62.6) | 28.6 (9.2 to 47.9) | -13.6 |
+| Waited more than 15 minutes | East | 35.3 (0.0 to 71.0) | Suppressed | |
+| Rated service 4 or 5 of 5 | All respondents | 60.6 (33.9 to 87.2) | 70.3 (41.6 to 99.0) | +9.8 |
 
 Use `--output output/transit/comparison.xlsx` for a filterable Excel workbook
-with group keys stored as text. The UTF-8 CSV also opens in Excel. Both files
-include the original cell ID, each period's screening status, its confidence
-level, weighting method and screening settings. Change is later minus earlier,
-calculated from the unrounded estimates. It is blank when either estimate is
-screened out or absent. Use a design-based contrast for inference on the change.
+with group keys stored as text. Its Notes sheet lists each wave's period,
+confidence level, weighting method and screening settings. The UTF-8 CSV keeps
+those fields in each row and omits columns that would be entirely blank. Both
+files include the original cell ID and each wave's screening status. Change is
+blank when either estimate is screened out or absent. Use a design-based
+contrast for inference on the change.
 
 ## Prepare the input files
 
@@ -210,7 +217,7 @@ uv run --locked --python 3.13 civic-survey demo
 
 ### Rebuild the Washington report from cached files
 
-Once both source files are cached, the analysis can run without accessing CDC or Census. Dependencies should already be installed. Each run uses a fresh output directory.
+Run the [public case study](#run-the-public-case-study) first to cache both source files and install the dependencies. Then run offline from the same repository root with a fresh output directory.
 
 ```bash
 uv run --offline --locked --python 3.13 civic-survey demo --offline --output output/demo-rerun

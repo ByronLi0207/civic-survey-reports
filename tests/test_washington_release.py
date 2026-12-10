@@ -1,3 +1,4 @@
+import codecs
 import csv
 import importlib.util
 import json
@@ -55,6 +56,8 @@ def test_washington_comparison_joins_by_cell_identity_and_matches_numbers(tmp_pa
     rows = fixture_rows()
     write_bundle(tmp_path / "reference", rows)
     write_bundle(tmp_path / "run", [rows[1], {**rows[0], "estimate": "0.16062198400001"}])
+    csv_path = tmp_path / "run" / "estimates.csv"
+    csv_path.write_bytes(codecs.BOM_UTF8 + csv_path.read_bytes())
     parity()(tmp_path / "run", tmp_path / "reference")
     assert "Washington release matched 2 cells" in capsys.readouterr().out
 

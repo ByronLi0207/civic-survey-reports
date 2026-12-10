@@ -49,12 +49,14 @@ The report treats these as fixed weights and uses stratified cluster Taylor vari
 
 ## 3. Verify before circulating
 
+Run the [main example](../README.md#try-it) to create `output/quarter` with all formats.
+
 1. Confirm the survey frame, population controls and numerator coding, including changed question wording or department definitions.
 2. For raking, review the workbook's Calibration sheet. Check starting, target and achieved totals. Inspect the minimum, 5th percentile, median, 95th percentile and maximum ratios of calibrated to starting weight. For approved final weights, confirm the weight source in the report notes and manifest.
 3. Review the missing counts, screening statuses and reasons in Crosstabs. Check whether the defaults match your organization's precision and disclosure rules. For labeled subgroup estimates, review the intervals before making comparisons.
 4. When exporting PDF, read the board and crosstab PDFs at normal page size. Verify that the population, period and source wording are accurate, and archive the manifest with the approved outputs.
 
-Run the [main example](../README.md#try-it) to create `output/quarter` with all formats. The verifier checks the files listed in `manifest.json`, including bundles made with `--formats`. Include `csv` to compare estimates across the exported formats.
+The verifier checks the files listed in `manifest.json`, including bundles made with `--formats`. Include `csv` to compare estimates across the exported formats.
 
 ```bash
 uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter

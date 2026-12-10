@@ -438,21 +438,30 @@ def _sheet_text_lines(text: str, width: float) -> int:
     return lines
 
 
-def write_comparison_workbook(path: Path, headers: tuple[str, ...], rows: list[tuple]) -> None:
+def write_comparison_workbook(path: Path, headers: tuple[str, ...], rows: list[tuple], methods: list[tuple]) -> None:
     workbook = Workbook()
     workbook.properties.creator = PRODUCT
     workbook.properties.title = "Wave comparison"
     tab = workbook.active
     tab.title = "Wave comparison"
-    widths = (31, 20, 23, 22, 16, 18, 18, 19, 22, 16, 18, 18, 19, 19, 25, 18, 18, 22, 22, 56, 56)
-    _sheet_heading(tab, "Wave comparison", "Change in percentage points is later minus earlier.", widths)
+    widths = (31, 20, 23, 16, 18, 18, 19, 16, 18, 18, 19, 19, 34)
+    _sheet_heading(
+        tab, "Wave comparison",
+        "Estimates and interval endpoints are percentages. Change is later minus earlier in percentage points, "
+        "calculated from the unrounded estimates. See Notes for wave settings.", widths,
+    )
     _sheet_header(tab, headers)
     tab.row_dimensions[4].height = 39
-    formats = dict.fromkeys((5, 6, 7, 10, 11, 12, 16, 17), "0.0")
-    formats[14] = "+0.0;-0.0;0.0"
-    _sheet_rows(tab, rows, formats, {1, 2, 3, 4, 9, 18, 19, 20, 21})
+    formats = dict.fromkeys((4, 5, 6, 8, 9, 10), "0.0")
+    formats[12] = "+0.0;-0.0;0.0"
+    _sheet_rows(tab, rows, formats, {1, 2, 3, 13})
     tab.auto_filter.ref = f"A4:{get_column_letter(len(headers))}{tab.max_row}"
     tab.freeze_panes = "D5"
+
+    notes = workbook.create_sheet("Notes")
+    _sheet_heading(notes, "Wave methods", "Settings from the two source report manifests.", (25, 58, 58))
+    _sheet_header(notes, ("Method", "Earlier", "Later"))
+    _sheet_rows(notes, methods, {2: "0.0", 3: "0.0"}, {1, 2, 3})
     workbook.save(path)
 
 

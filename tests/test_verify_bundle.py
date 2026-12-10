@@ -1,3 +1,4 @@
+import codecs
 import csv
 import hashlib
 import json
@@ -99,6 +100,15 @@ def test_verifier_accepts_rehashed_html_with_different_css(bundle):
     updated = original.replace("background: #fff", "background: #fdfdfd", 1)
     assert updated != original
     path.write_text(updated, encoding="utf-8")
+    _update_artifact_hash(bundle, path.name)
+
+    result = _verify(bundle)
+    assert result.returncode == 0, result.stderr
+
+
+def test_verifier_accepts_rehashed_csv_with_bom(bundle):
+    path = bundle / "estimates.csv"
+    path.write_bytes(codecs.BOM_UTF8 + path.read_bytes())
     _update_artifact_hash(bundle, path.name)
 
     result = _verify(bundle)

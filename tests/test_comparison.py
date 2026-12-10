@@ -3,6 +3,7 @@ import csv
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from openpyxl import load_workbook
@@ -23,9 +24,15 @@ HEADERS = [
     "Earlier confidence level (%)", "Later confidence level (%)", "Earlier weighting", "Later weighting",
     "Earlier screening settings", "Later screening settings",
 ]
+WORKBOOK_HEADERS = [
+    "Outcome", "Table", "Group",
+    "Earlier estimate (%)", "Earlier interval low (%)", "Earlier interval high (%)", "Earlier screening",
+    "Later estimate (%)", "Later interval low (%)", "Later interval high (%)", "Later screening",
+    "Change (percentage points)", "Cell ID",
+]
 
 
-def write_wave(root, wave, *, legacy=False):
+def write_wave(root, wave, *, legacy=False, min_n=None):
     earlier = wave == "earlier"
     respondents = root / f"{wave}-respondents.csv"
     with respondents.open("w", encoding="utf-8", newline="") as stream:
@@ -49,7 +56,7 @@ def write_wave(root, wave, *, legacy=False):
         "disclosure": "precision",
         "domains": ["ward"],
         "reliability": {
-            "min_n": 2 if earlier else 3,
+            "min_n": min_n if min_n is not None else (2 if earlier else 3),
             "min_effective_n": 1, "min_degrees_of_freedom": 1, "max_ci_width": 1,
         },
     }
@@ -101,9 +108,10 @@ def test_compare_csv_matches_outcome_and_raw_cell_id_after_reordering(waves, tmp
 
     output = tmp_path / "comparison.CSV"
     assert main(compare_args(waves, output)) == 0
-    assert capsys.readouterr().out.splitlines() == [
-        "Compared 4 of 10 cells across 2 outcomes.", f"Wrote {output}.",
-    ]
+    summary, location = capsys.readouterr().out.splitlines()
+    assert summary == "Compared 4 of 10 cells across 2 outcomes."
+    assert location.startswith("Wrote ") and location.endswith(".")
+    assert Path(location.removeprefix("Wrote ").removesuffix(".")) == output
     assert output.read_bytes().startswith(codecs.BOM_UTF8)
     rows = comparison_rows(output)
     assert len(rows) == 10
@@ -125,12 +133,12 @@ def test_compare_workbook_preserves_numeric_intervals_and_literal_ids(waves, tmp
     assert main(compare_args(waves, output)) == 0
     workbook = load_workbook(output)
     try:
-        assert workbook.sheetnames[0] == "Wave comparison"
+        assert workbook.sheetnames == ["Wave comparison", "Notes"]
         sheet = workbook["Wave comparison"]
-        assert [cell.value for cell in sheet[4]] == HEADERS
+        assert [cell.value for cell in sheet[4]] == WORKBOOK_HEADERS
         assert sheet.freeze_panes.endswith("5")
-        assert sheet.auto_filter.ref == "A4:U14" or any(table.ref == "A4:U14" for table in sheet.tables.values())
-        data = [dict(zip(HEADERS, cells)) for cells in sheet.iter_rows(min_row=5)]
+        assert sheet.auto_filter.ref == "A4:M14" or any(table.ref == "A4:M14" for table in sheet.tables.values())
+        data = [dict(zip(WORKBOOK_HEADERS, cells)) for cells in sheet.iter_rows(min_row=5)]
         wait = next(row for row in data if row["Outcome"].value == WAIT and row["Group"].value == "01")
         assert wait["Group"].data_type == "s"
         assert wait["Cell ID"].value == '[["ward"],["01"]]'
@@ -145,19 +153,26 @@ def test_compare_workbook_preserves_numeric_intervals_and_literal_ids(waves, tmp
             "Later interval low (%)": 27.91556371,
             "Later interval high (%)": 95.16135937,
             "Change (percentage points)": 400 / 13,
-            "Earlier confidence level (%)": 95,
-            "Later confidence level (%)": 95,
         }.items():
             assert wait[label].value == pytest.approx(expected)
             assert wait[label].data_type == "n"
-        assert "supplied" in wait["Earlier weighting"].value.casefold()
-        assert "supplied" in wait["Later weighting"].value.casefold()
-        assert "minimum 2 responses" in wait["Earlier screening settings"].value.casefold()
-        assert "minimum 3 responses" in wait["Later screening settings"].value.casefold()
         suppressed = next(row for row in data if row["Outcome"].value == WAIT and row["Group"].value == "02")
         assert suppressed["Earlier screening"].value == "Suppressed"
         assert suppressed["Earlier estimate (%)"].value is None
         assert suppressed["Change (percentage points)"].value is None
+
+        notes = workbook["Notes"]
+        assert tuple(cell.value for cell in notes[4]) == ("Method", "Earlier", "Later")
+        settings = {label: (earlier, later) for label, earlier, later in notes.iter_rows(min_row=5, values_only=True)}
+        assert settings["Reporting period"] == (EARLIER_PERIOD, LATER_PERIOD)
+        assert settings["Confidence level (%)"] == (95, 95)
+        assert settings["Weighting method"] == ("Supplied final weights", "Supplied final weights")
+        assert "minimum 2 responses" in settings["Screening settings"][0].casefold()
+        assert "minimum 3 responses" in settings["Screening settings"][1].casefold()
+        assert sum(
+            isinstance(value, str) and "unrounded estimates" in value.casefold()
+            for tab in workbook for row in tab.values for value in row
+        ) == 1
     finally:
         workbook.close()
 
@@ -182,6 +197,30 @@ def test_compare_cells_retain_screening_and_blank_withheld_values(waves, tmp_pat
                 assert all(value != "" for value in values)
             else:
                 assert values == ["", "", ""]
+
+
+def test_compare_csv_omits_columns_empty_for_every_cell(tmp_path):
+    waves = (write_wave(tmp_path, "earlier", min_n=99), write_wave(tmp_path, "later"))
+    output = tmp_path / "comparison.csv"
+    assert main(compare_args(waves, output)) == 0
+    with output.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        empty_columns = {
+            "Earlier estimate (%)", "Earlier interval low (%)", "Earlier interval high (%)", "Change (percentage points)",
+        }
+        assert reader.fieldnames == [header for header in HEADERS if header not in empty_columns]
+        rows = list(reader)
+        assert len(rows) == 10
+        assert {row["Earlier screening"] for row in rows} == {"Suppressed", "Not in this wave"}
+        assert any(row["Later estimate (%)"] for row in rows)
+
+
+def test_compare_csv_keeps_a_column_of_zero_changes(waves, tmp_path):
+    output = tmp_path / "comparison.csv"
+    assert main(compare_args((waves[0], waves[0]), output)) == 0
+    rows = comparison_rows(output)
+    changes = {row["Change (percentage points)"] for row in rows.values()}
+    assert {float(change) for change in changes if change} == {0.0}
 
 
 def test_compare_uses_legacy_report_title_to_identify_single_outcome(tmp_path, capsys):

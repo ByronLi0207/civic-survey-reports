@@ -16,10 +16,12 @@ from .statistics import OVERALL_CELL_ID, OVERALL_TABLE_ID, ReliabilityRules, cel
 
 HEADERS = (
     "Outcome", "Table", "Group",
-    "Earlier period", "Earlier estimate (%)", "Earlier interval low (%)", "Earlier interval high (%)",
-    "Earlier screening",
-    "Later period", "Later estimate (%)", "Later interval low (%)", "Later interval high (%)", "Later screening",
+    "Earlier estimate (%)", "Earlier interval low (%)", "Earlier interval high (%)", "Earlier screening",
+    "Later estimate (%)", "Later interval low (%)", "Later interval high (%)", "Later screening",
     "Change (percentage points)", "Cell ID",
+)
+CSV_HEADERS = (
+    *HEADERS[:3], "Earlier period", *HEADERS[3:7], "Later period", *HEADERS[7:],
     "Earlier confidence level (%)", "Later confidence level (%)", "Earlier weighting", "Later weighting",
     "Earlier screening settings", "Later screening settings",
 )
@@ -195,6 +197,25 @@ def _read_wave(bundle: Path, *, xlsx: bool) -> Wave:
     return Wave(period, confidence * 100, weighting, screening, outcomes, cells)
 
 
+def _write_comparison_csv(path: Path, rows: list[tuple], first: Wave, second: Wave) -> None:
+    settings = (first.confidence, second.confidence, first.weighting, second.weighting, first.screening, second.screening)
+    # Insert the period labels and settings in the existing CSV column order.
+    csv_rows = [
+        (*row[:3], first.period, *row[3:7], second.period, *row[7:], *settings)
+        for row in rows
+    ]
+    columns = [
+        column for column, values in enumerate(zip(*csv_rows, strict=True))
+        if any(value is not None and value != "" for value in values)
+    ]
+    with path.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(CSV_HEADERS[column] for column in columns)
+        for row in csv_rows:
+            values = (row[column] for column in columns)
+            writer.writerow(spreadsheet_text(value) if isinstance(value, str) else value for value in values)
+
+
 def compare_waves(earlier: Path, later: Path, output: Path) -> tuple[int, int, int]:
     suffix = output.suffix.casefold()
     if suffix not in (".csv", ".xlsx"):
@@ -220,25 +241,24 @@ def compare_waves(earlier: Path, later: Path, output: Path) -> tuple[int, int, i
             paired += 1
         rows.append((
             outcome, cells[key].table, cells[key].group,
-            first.period, *(one.display() if one is not None else NOT_IN_WAVE),
-            second.period, *(two.display() if two is not None else NOT_IN_WAVE),
-            change, cell_id, first.confidence, second.confidence, first.weighting, second.weighting,
-            first.screening, second.screening,
+            *(one.display() if one is not None else NOT_IN_WAVE),
+            *(two.display() if two is not None else NOT_IN_WAVE),
+            change, cell_id,
         ))
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".survey-comparison-", dir=output.parent) as directory:
         stage = Path(directory) / output.name
         if xlsx:
-            write_comparison_workbook(stage, HEADERS, rows)
+            methods = [
+                ("Reporting period", first.period, second.period),
+                ("Confidence level (%)", first.confidence, second.confidence),
+                ("Weighting method", first.weighting, second.weighting),
+                ("Screening settings", first.screening, second.screening),
+            ]
+            write_comparison_workbook(stage, HEADERS, rows, methods)
         else:
-            with stage.open("w", encoding="utf-8-sig", newline="") as stream:
-                writer = csv.writer(stream)
-                writer.writerow(HEADERS)
-                writer.writerows(
-                    [spreadsheet_text(value) if isinstance(value, str) else value for value in row]
-                    for row in rows
-                )
+            _write_comparison_csv(stage, rows, first, second)
         try:
             os.link(stage, output)
         except FileExistsError as error:

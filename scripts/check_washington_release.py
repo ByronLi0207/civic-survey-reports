@@ -32,7 +32,7 @@ def read_inputs(bundle: Path) -> tuple[dict, dict]:
 
 def read_rows(bundle: Path) -> dict:
     rows = {}
-    with (bundle / "estimates.csv").open(newline="", encoding="utf-8") as stream:
+    with (bundle / "estimates.csv").open(newline="", encoding="utf-8-sig") as stream:
         reader = csv.DictReader(stream)
         required = {"cell_id", *EXACT_FIELDS, *NUMERIC_FIELDS}
         if reader.fieldnames is None or not required.issubset(reader.fieldnames):

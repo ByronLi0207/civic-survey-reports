@@ -100,7 +100,7 @@ def verify_release_profile(manifest: dict) -> None:
 
 
 def verify_csv(bundle: Path, manifest: dict) -> list[dict]:
-    with (bundle / "estimates.csv").open(newline="", encoding="utf-8") as stream:
+    with (bundle / "estimates.csv").open(newline="", encoding="utf-8-sig") as stream:
         rows = list(csv.DictReader(stream))
     statuses = Counter(row["status"] for row in rows)
     if not rows or dict(statuses) != manifest["cell_counts"]:
