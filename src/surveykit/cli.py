@@ -10,6 +10,7 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import tempfile
 from collections import Counter
@@ -28,66 +29,145 @@ DESIGN_FIELDS = {"stratum", "psu", "base_weight", "outcome", "weight"}
 DISPLAY_FIELDS = ("title", "population", "period", "survey_source")
 SETTING_FIELDS = set(DISPLAY_FIELDS) | {
     "domains", "lonely_psu", "reliability", "analysis_notes", "board_note", "chart_table", "disclosure",
-    "weighting", "margins_source", "weights_source", "release_profile", "approved_levels",
+    "weighting", "margins_source", "weights_source", "release_profile", "approved_levels", "outcomes",
 }
 CALIBRATION_OPTIONS = {"tolerance": 1e-9, "max_iterations": 1000}
+GROUPED_NUMBER = re.compile(r"[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?")
 
 
 def fingerprint(content: bytes) -> dict:
     return {"bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()}
 
 
-def read_csv(content: bytes, filename: str) -> tuple[list[str], list[list[str]]]:
+def _csv_records(reader, filename: str):
+    while True:
+        line = reader.line_num + 1
+        try:
+            row = next(reader, None)
+        except csv.Error as error:
+            raise ValueError(f"{filename} line {line}: malformed CSV record ({error})") from error
+        if row is None:
+            return
+        if row and (len(row) > 1 or row[0].strip()):
+            yield line, [field.strip() for field in row]
+
+
+def read_csv(content: bytes, filename: str, *, fold_columns: bool = False):
     stream = io.StringIO(content.decode("utf-8-sig"), newline="")
-    reader = csv.reader(stream, strict=True)
-    header = [field.strip() for field in next(reader, [])]
-    if not header or "" in header or len(header) != len(set(header)):
-        raise ValueError(f"{filename} needs unique, nonempty column names")
+    records = _csv_records(csv.reader(stream, strict=True), filename)
+    header_line, fields = next(records, (1, []))
+    if not fields:
+        raise ValueError(f"{filename} line {header_line}, column 1: missing header")
+    header = []
+    seen = set()
+    for index, field in enumerate(fields, 1):
+        name = field.casefold() if fold_columns else field
+        if not name:
+            raise ValueError(f"{filename} line {header_line}, column {index}: empty column name")
+        if name in seen:
+            raise ValueError(f"{filename} line {header_line}, column {field!r}: duplicate column name")
+        header.append(name)
+        seen.add(name)
     rows = []
-    for row in reader:
-        if not row:
-            continue
-        if len(row) != len(header):
-            raise ValueError(f"{filename} line {reader.line_num} has the wrong number of fields")
-        rows.append([field.strip() for field in row])
+    for line, row in records:
+        if len(row) < len(header):
+            raise ValueError(f"{filename} line {line}, column {fields[len(row)]!r}: missing field")
+        if len(row) > len(header):
+            raise ValueError(
+                f"{filename} line {line}, column {len(header) + 1}: unexpected field; "
+                "quote numbers that contain commas"
+            )
+        rows.append((line, row))
     if not rows:
         raise ValueError(f"{filename} contains no data rows")
-    return header, rows
+    return header_line, header, rows
 
 
-def read_margins(path: Path, *, content: bytes | None = None) -> dict[str, dict[str, float]]:
-    header, rows = read_csv(path.read_bytes() if content is None else content, "margins CSV")
-    if set(header) != {"factor", "level", "target"}:
-        raise ValueError("margins CSV columns must be factor, level, target")
+def _require_columns(header, required, location: str) -> None:
+    for name, label in required.items():
+        if name not in header:
+            raise ValueError(f"{location}, column {label!r}: missing required column")
+
+
+def _positive_csv_number(text: str, location: str) -> float:
+    if GROUPED_NUMBER.fullmatch(text):
+        text = text.replace(",", "")
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{location}: expected a finite positive number, with commas grouped in threes")
+    return value
+
+
+def read_margins(
+    path: Path, *, content: bytes | None = None, fold_columns: bool = False,
+) -> dict[str, dict[str, float]]:
+    filename = "margins CSV"
+    header_line, header, rows = read_csv(
+        path.read_bytes() if content is None else content, filename, fold_columns=fold_columns,
+    )
+    location = f"{filename} line {header_line}"
+    required = {name: name for name in ("factor", "level", "target")}
+    _require_columns(header, required, location)
+    for name in header:
+        if name not in required:
+            raise ValueError(f"{location}, column {name!r}: unexpected column")
     margins: dict[str, dict[str, float]] = {}
-    for row in rows:
+    for line, row in rows:
+        location = f"{filename} line {line}"
         record = dict(zip(header, row))
         factor, level = record["factor"], record["level"]
-        if not factor or not level or factor in DESIGN_FIELDS:
-            raise ValueError("margins must use nonempty categorical factors and levels")
+        if fold_columns:
+            factor = factor.casefold()
+        if not factor or factor in DESIGN_FIELDS:
+            raise ValueError(f"{location}, column 'factor': expected a categorical column name")
+        if not level:
+            raise ValueError(f"{location}, column 'level': expected a nonempty category")
         levels = margins.setdefault(factor, {})
         if level in levels:
-            raise ValueError(f"duplicate margin for {factor} / {level}")
-        target = float(record["target"])
-        if not math.isfinite(target) or target <= 0:
-            raise ValueError("population targets must be finite and positive")
-        levels[level] = target
+            raise ValueError(f"{location}, column 'level': duplicate margin for {factor} / {level}")
+        levels[level] = _positive_csv_number(record["target"], f"{location}, column 'target'")
     return margins
 
 
-def read_respondents(content: bytes) -> pd.DataFrame:
-    header, rows = read_csv(content, "respondents CSV")
-    required = DESIGN_FIELDS - {"weight"}
-    if not required.issubset(header) or "weight" in header:
-        raise ValueError("respondents CSV needs stratum, psu, base_weight and outcome; weight is reserved")
-    frame = pd.DataFrame(rows, columns=header)
-    for name in ("base_weight", "outcome"):
-        frame[name] = pd.to_numeric(frame[name], errors="raise")
-    return frame
+def read_respondents(
+    content: bytes, *, outcomes: list[str] | None = None, factors=(),
+) -> pd.DataFrame:
+    filename = "respondents CSV"
+    header_line, header, rows = read_csv(content, filename, fold_columns=outcomes is not None)
+    location = f"{filename} line {header_line}"
+    if "weight" in header:
+        raise ValueError(f"{location}, column 'weight': reserved for calibrated weights")
+    names = {"outcome": "outcome"} if outcomes is None else {name.casefold(): name for name in outcomes}
+    categorical = ("stratum", "psu", *factors)
+    _require_columns(header, {**{name: name for name in (*categorical, "base_weight")}, **names}, location)
+    indices = {name: index for index, name in enumerate(header)}
+    base = indices["base_weight"]
+    for line, row in rows:
+        location = f"{filename} line {line}"
+        row[base] = _positive_csv_number(row[base], f"{location}, column 'base_weight'")
+        for name in categorical:
+            if not row[indices[name]]:
+                raise ValueError(f"{location}, column {name!r}: expected a nonempty category")
+        for name, label in names.items():
+            index = indices[name]
+            value = row[index]
+            try:
+                number = float(value) if value else math.nan
+            except ValueError:
+                number = math.nan
+            if value and number not in (0, 1):
+                raise ValueError(f"{location}, column {label!r}: expected 0, 1 or an empty field")
+            row[index] = number
+    return pd.DataFrame([row for _, row in rows], columns=header)
 
 
-def _domain(entry) -> tuple[str, ...]:
+def _domain(entry, *, fold_columns: bool = False) -> tuple[str, ...]:
     names = [entry] if isinstance(entry, str) else entry
+    if fold_columns and isinstance(names, list):
+        names = [name.strip().casefold() if isinstance(name, str) else name for name in names]
     if (
         not isinstance(names, list) or not names
         or any(not isinstance(name, str) or not name.strip() or name in DESIGN_FIELDS for name in names)
@@ -122,11 +202,26 @@ def _display_value(raw: dict, name: str, default: str | None = None) -> str:
     return value.strip()
 
 
+def _parse_outcomes(raw) -> list[str]:
+    if not isinstance(raw, list) or not raw or any(
+        not isinstance(name, str) or not name.strip() or len(name.strip()) > 160 for name in raw
+    ):
+        raise ValueError("outcomes must be a nonempty array of column names up to 160 characters")
+    names = [name.strip() for name in raw]
+    columns = [name.casefold() for name in names]
+    if set(columns) & (DESIGN_FIELDS - {"outcome"}):
+        raise ValueError("outcomes cannot use reserved survey design columns")
+    if len(set(columns)) != len(names) or len({spreadsheet_text(name) for name in names}) != len(names):
+        raise ValueError("outcomes must identify distinct columns and CSV labels")
+    return names
+
+
 def parse_settings(raw: dict, margins: dict | None) -> tuple[dict, tuple, str, ReliabilityRules]:
     weighting = _weighting(raw)
     unknown = set(raw) - SETTING_FIELDS
     if unknown:
         raise ValueError(f"unsupported report settings: {', '.join(sorted(unknown))}")
+    wave = "outcomes" in raw
     metadata = {name: _display_value(raw, name) for name in DISPLAY_FIELDS}
     metadata["weighting"] = weighting
     if weighting == "raking":
@@ -153,12 +248,18 @@ def parse_settings(raw: dict, margins: dict | None) -> tuple[dict, tuple, str, R
     raw_domains = raw.get("domains", list(margins or {}))
     if not isinstance(raw_domains, list) or (weighting == "raking" and not raw_domains):
         raise ValueError("domains must be an array of column names or arrays and cannot be empty with raking")
-    domains = [_domain(entry) for entry in raw_domains]
+    domains = [_domain(entry, fold_columns=wave) for entry in raw_domains]
     if len(domains) != len(set(domains)):
         raise ValueError("report settings contain duplicate domains")
+    factors = {factor for domain in domains for factor in domain}
+    if wave:
+        outcomes = _parse_outcomes(raw["outcomes"])
+        if {name.casefold() for name in outcomes} & (factors | set(margins or {})):
+            raise ValueError("outcome columns cannot also be reporting domains or calibration factors")
+        metadata["outcomes"] = outcomes
     chart = None
     if "chart_table" in raw:
-        chart = _domain(raw["chart_table"])
+        chart = _domain(raw["chart_table"], fold_columns=wave)
         if chart not in domains:
             raise ValueError("chart_table must match a requested domain in the same factor order")
     elif domains:
@@ -177,7 +278,11 @@ def parse_settings(raw: dict, margins: dict | None) -> tuple[dict, tuple, str, R
     metadata["release_profile"] = profile
     if profile == "confidential":
         approved = raw.get("approved_levels", {})
-        factors = {factor for domain in domains for factor in domain}
+        if wave and isinstance(approved, dict):
+            normalized = {key.strip().casefold(): value for key, value in approved.items()}
+            if len(normalized) != len(approved):
+                raise ValueError("approved_levels contains duplicate reporting dimensions")
+            approved = normalized
         if not isinstance(approved, dict) or set(approved) != factors:
             raise ValueError("approved_levels must be an object covering each confidential reporting dimension exactly.")
         metadata["approved_levels"] = approved
@@ -299,13 +404,13 @@ def _write_analyst_diagnostics(path: Path, payload: dict) -> os.stat_result:
 def build_bundle(
     frame: pd.DataFrame,
     margins: dict | None,
-    settings: dict,
+    settings: tuple[dict, tuple, str, ReliabilityRules],
     inputs: dict,
     output: Path,
     *,
     analyst_diagnostics: Path | None = None,
 ) -> dict:
-    metadata, domains, lonely, rules = parse_settings(settings, margins)
+    metadata, domains, lonely, rules = settings
     profile = metadata["release_profile"]
     approved_levels = metadata.pop("approved_levels", None)
     if analyst_diagnostics is not None:
@@ -315,18 +420,37 @@ def build_bundle(
     if approved_levels is not None and margins is not None:
         validate_approved_levels(frame, approved_levels)
     weighted, calibration = _calibrate(frame, margins, metadata) if margins is not None else (frame, None)
-    raw_rows = estimate_crosstabs(
-        weighted, domains=domains, margins=margins, rules=rules, lonely_psu=lonely,
-        approved_levels=approved_levels,
-    )
-    rows = raw_rows
     disclosure = metadata["disclosure"]
+    outcomes = metadata.get("outcomes")
+    public_rows = []
+    diagnostic_cells = []
+    for outcome in outcomes or [None]:
+        data = weighted if outcome is None else weighted.assign(outcome=weighted[outcome.casefold()])
+        raw_rows = estimate_crosstabs(
+            data, domains=domains, margins=margins, rules=rules, lonely_psu=lonely,
+            approved_levels=approved_levels,
+        )
+        rows = apply_complementary_suppression(data, raw_rows) if disclosure == "complementary" else raw_rows
+        records = (
+            redact_confidential_rows(rows) if profile == "confidential" else [dataclasses.asdict(row) for row in rows]
+        )
+        if outcome is not None:
+            for record in records:
+                record["outcome"] = outcome
+        public_rows.extend(records)
+        if analyst_diagnostics is not None:
+            for raw, screened in zip(raw_rows, rows):
+                record = {**dataclasses.asdict(raw), "release_status": screened.status, "release_reasons": screened.reasons}
+                if outcome is not None:
+                    record["outcome"] = outcome
+                diagnostic_cells.append(record)
     if disclosure == "complementary":
-        rows = apply_complementary_suppression(weighted, rows)
         disclosure_note = (
             "Complementary suppression screens exact recovery of withheld weighted numerators assuming "
             "the released rates and their weighted bases are known. Confidential releases require a separate disclosure review."
         )
+        if outcomes is not None:
+            disclosure_note += " The screen is run separately for each outcome."
     else:
         disclosure_note = (
             "Precision flags screen statistical reliability. Overlapping published cells can reveal "
@@ -355,7 +479,7 @@ def build_bundle(
         ],
     )
     manifest = {
-        "format_version": 4,
+        "format_version": 5 if outcomes is not None else 4,
         "software": {"name": "civic-survey-reports", "version": version("civic-survey-reports")},
         "analysis": {
             "domains": [[domain] if isinstance(domain, str) else list(domain) for domain in domains],
@@ -377,6 +501,8 @@ def build_bundle(
         "calibration": calibration,
         "release_rules": rule_values,
     }
+    if outcomes is not None:
+        manifest["analysis"]["outcomes"] = outcomes
     diagnostics = None
     if analyst_diagnostics is not None:
         diagnostics = {
@@ -384,13 +510,9 @@ def build_bundle(
             "format_version": 1,
             "artifact_type": "private_analyst_diagnostics",
             "analysis": {**manifest["analysis"], "approved_levels": approved_levels},
-            "cells": [
-                {**dataclasses.asdict(raw), "release_status": screened.status, "release_reasons": screened.reasons}
-                for raw, screened in zip(raw_rows, rows)
-            ],
+            "cells": diagnostic_cells,
         }
     if profile == "confidential":
-        public_rows = redact_confidential_rows(rows)
         metadata = {key: value for key, value in metadata.items() if key not in ("calibration", "weight_adjustments")}
         metadata["analysis_notes"] = [
             *public_notes,
@@ -402,8 +524,6 @@ def build_bundle(
             design={"lonely_psu": lonely},
             calibration={"method": "raking"} if calibration is not None else None,
         )
-    else:
-        public_rows = [dataclasses.asdict(row) for row in rows]
     counts = Counter(row["status"] for row in public_rows)
     manifest["cell_counts"] = dict(sorted(counts.items()))
 
@@ -447,12 +567,16 @@ def main(argv: list[str] | None = None) -> int:
     demo.add_argument("--cache", type=Path, default=Path(".survey-cache"), help="public input cache")
     demo.add_argument("--offline", action="store_true", help="use complete cached source files")
     demo.add_argument("--output", type=Path, default=Path("output/demo"))
-    custom = commands.add_parser("run", help="run a survey wave from local CSV files")
-    custom.add_argument("--input", required=True, type=Path, help="respondent CSV")
-    custom.add_argument("--margins", type=Path, help="population control CSV (required for raking)")
-    custom.add_argument("--config", required=True, type=Path, help="report settings JSON")
-    custom.add_argument("--output", required=True, type=Path, help="new report bundle directory")
-    custom.add_argument("--analyst-diagnostics", type=Path, help="new private JSON file outside the public bundle")
+    for command, help_text in (
+        ("run", "run a survey wave from local CSV files"),
+        ("run-wave", "report multiple binary outcomes from one survey wave"),
+    ):
+        custom = commands.add_parser(command, help=help_text)
+        custom.add_argument("--input", required=True, type=Path, help="respondent CSV")
+        custom.add_argument("--margins", type=Path, help="population control CSV (required for raking)")
+        custom.add_argument("--config", required=True, type=Path, help="report settings JSON")
+        custom.add_argument("--output", required=True, type=Path, help="new report bundle directory")
+        custom.add_argument("--analyst-diagnostics", type=Path, help="new private JSON file outside the public bundle")
     args = parser.parse_args(argv)
     try:
         if os.path.lexists(args.output):
@@ -461,26 +585,34 @@ def main(argv: list[str] | None = None) -> int:
             from .sources import load_demo
 
             frame, margins, inputs = load_demo(args.cache, offline=args.offline)
-            settings = demo_settings(inputs)
+            settings = parse_settings(demo_settings(inputs), margins)
         else:
             config = args.config.read_bytes()
-            settings = json.loads(config, object_pairs_hook=_unique_settings_object)
-            weighting = _weighting(settings)
+            raw = json.loads(config, object_pairs_hook=_unique_settings_object)
+            weighting = _weighting(raw)
+            wave = args.command == "run-wave"
+            if wave and "outcomes" not in raw:
+                raise ValueError("run-wave requires the outcomes setting")
+            if not wave and "outcomes" in raw:
+                raise ValueError("Use run-wave with the outcomes setting")
             if weighting == "raking" and args.margins is None:
                 raise ValueError("--margins is required with raking")
             if weighting == "supplied" and args.margins is not None:
                 raise ValueError("--margins is only used with raking")
-            respondents = args.input.read_bytes()
-            frame = read_respondents(respondents)
-            inputs = {
-                "respondents": {**fingerprint(respondents), "rows": len(frame)},
-                "settings": fingerprint(config),
-            }
+            inputs = {"settings": fingerprint(config)}
             margins = None
             if args.margins is not None:
                 controls = args.margins.read_bytes()
-                margins = read_margins(args.margins, content=controls)
+                margins = read_margins(args.margins, content=controls, fold_columns=wave)
                 inputs["controls"] = fingerprint(controls)
+            settings = parse_settings(raw, margins)
+            metadata, domains, _, _ = settings
+            factors = dict.fromkeys(margins or {})
+            for domain in domains:
+                factors.update(dict.fromkeys((domain,) if isinstance(domain, str) else domain))
+            respondents = args.input.read_bytes()
+            frame = read_respondents(respondents, outcomes=metadata.get("outcomes"), factors=factors)
+            inputs = {"respondents": {**fingerprint(respondents), "rows": len(frame)}, **inputs}
         manifest = build_bundle(
             frame, margins, settings, inputs, args.output,
             analyst_diagnostics=getattr(args, "analyst_diagnostics", None),
@@ -491,14 +623,18 @@ def main(argv: list[str] | None = None) -> int:
     published = manifest["cell_counts"].get("publishable", 0)
     total = sum(manifest["cell_counts"].values())
     calibration = manifest["calibration"]
+    release = f"Released {published}/{total} cells"
+    if "outcomes" in manifest["analysis"]:
+        count = len(manifest["analysis"]["outcomes"])
+        release += f" across {count} {'outcome' if count == 1 else 'outcomes'}"
     if manifest["analysis"]["release_profile"] == "confidential":
-        print(f"Released {published}/{total} cells. Confidential release profile.")
+        print(f"{release}. Confidential release profile.")
     else:
         weight_summary = (
             f"Calibration residual {calibration['max_relative_error']:.2e}."
             if calibration is not None else "Supplied final weights."
         )
-        print(f"Processed {len(frame):,} respondents. Released {published}/{total} cells. {weight_summary}")
+        print(f"Processed {len(frame):,} respondents. {release}. {weight_summary}")
     for artifact in manifest["artifacts"]:
         print(f"  {args.output / artifact['file']}")
     print(f"  {args.output / 'manifest.json'}")

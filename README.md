@@ -24,6 +24,29 @@ Processed 96 respondents. Released 6/11 cells. Calibration residual 3.52e-10.
 
 followed by the list of files written. The example data are simulated.
 
+## Report several outcomes in one wave
+
+List the outcome columns under `outcomes` in the settings file. The weights are raked once and every table covers each outcome.
+
+```sh
+uv run --python 3.13 civic-survey run-wave \
+  --input examples/wave.csv --margins examples/wave-margins.csv \
+  --config examples/wave.json --output wave
+```
+
+```text
+Processed 32 respondents. Released 6/6 cells across 2 outcomes. Calibration residual 1.30e-16.
+  wave/board-summary.html
+  wave/board-summary.pdf
+  wave/crosstabs.html
+  wave/crosstabs.pdf
+  wave/crosstabs.xlsx
+  wave/estimates.csv
+  wave/manifest.json
+```
+
+List the binary columns in `outcomes` in the settings file. Calibration uses the whole sample once, and each estimate uses the nonblank responses for its outcome. The crosstabs, workbook and CSV include every outcome. The board brief uses the first outcome.
+
 ## Input
 
 The respondent file has one row per person, with the design columns and the variables to tabulate:

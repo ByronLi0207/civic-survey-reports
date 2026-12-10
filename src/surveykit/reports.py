@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, is_dataclass
 from functools import cache
@@ -61,6 +62,7 @@ XLSX_HEADERS = (
     "Table ID", "Cell ID",
 )
 XLSX_WIDTHS = (24, 38, 13, 13, 13, 22, 11, 12, 12, 13, 17, 12, 16, 57)
+CrosstabTable = tuple[str, str, list[dict]]
 
 
 def write_reports(
@@ -73,6 +75,8 @@ def write_reports(
     included in ``metadata`` with keys ``factor``, ``level``, ``target``, ``before``,
     ``calibrated`` (or ``after``), and ``relative_error`` (a proportion).
     Previously serialized rows without IDs are accepted using their display labels.
+    With an ordered ``outcomes`` list in metadata, each row names its ``outcome``
+    and the board brief uses the first outcome.
     """
     if hasattr(rows, "to_dict"):
         rows = rows.to_dict("records")
@@ -102,10 +106,26 @@ def write_reports(
             for row in data
         ):
             raise ValueError("Confidential report rows and calibration metadata must be redacted before rendering.")
-    groups = _groups(data)
-    chart_id = _chart_identity(groups, metadata)
+    outcomes = metadata.get("outcomes")
+    board_metadata = metadata
+    if outcomes:
+        outcome_rows = {outcome: [] for outcome in outcomes}
+        for row in data:
+            outcome = row.get("outcome")
+            if not isinstance(outcome, str) or outcome not in outcome_rows:
+                raise ValueError("Each estimate row must name a configured outcome.")
+            outcome_rows[outcome].append(row)
+        if any(not rows for rows in outcome_rows.values()):
+            raise ValueError("Each configured outcome must have estimate rows.")
+        groups_by_outcome = {outcome: _groups(rows) for outcome, rows in outcome_rows.items()}
+        board_metadata = {**metadata, "title": outcomes[0]}
+    else:
+        groups_by_outcome = {None: _groups(data)}
+    board_groups = next(iter(groups_by_outcome.values()))
+    chart_id = _chart_identity(board_groups, board_metadata)
+    tables = _crosstab_tables(groups_by_outcome)
     _validate_glyphs(data, metadata)
-    board_text = _board_text_blocks(metadata)
+    board_text = _board_text_blocks(board_metadata)
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
     paths = {
@@ -114,16 +134,16 @@ def write_reports(
         "board_summary_pdf": directory / "board-summary.pdf",
     }
     try:
-        _write_crosstabs(groups, metadata, paths["crosstabs_pdf"])
+        _write_crosstabs(tables, metadata, paths["crosstabs_pdf"])
     except LayoutError:
         raise ValueError("Crosstab text does not fit on a PDF page. Shorten table labels, category labels or notes.") from None
     _write_workbook(data, metadata, paths["crosstabs_xlsx"])
-    _write_board(groups, chart_id, metadata, board_text, paths["board_summary_pdf"])
+    _write_board(board_groups, chart_id, board_metadata, board_text, paths["board_summary_pdf"])
     if include_html:
         paths["board_summary_html"] = directory / "board-summary.html"
         paths["crosstabs_html"] = directory / "crosstabs.html"
-        _write_board_html(groups, chart_id, metadata, paths["board_summary_html"])
-        _write_crosstabs_html(groups, metadata, paths["crosstabs_html"])
+        _write_board_html(board_groups, chart_id, board_metadata, paths["board_summary_html"])
+        _write_crosstabs_html(tables, metadata, paths["crosstabs_html"])
     return paths
 
 
@@ -179,6 +199,7 @@ def _validate_glyphs(rows: list[dict], metadata: Mapping) -> None:
         _title(metadata),
         _scope(metadata),
         str(metadata.get("board_note") or ""),
+        *(metadata.get("outcomes") or ()),
         *(text for _, text in _method_notes(metadata)),
         *(str(label) for row in rows for label in (row["table"], row["domain"], _reason(row))),
         *(str(label) for row in _calibration(metadata) for label in row[:2]),
@@ -379,12 +400,23 @@ def _write_workbook(rows: list[dict], metadata: Mapping, path: Path):
     subtitle = _scope(metadata) or f"{_confidence(metadata)} confidence intervals"
     if _scope(metadata):
         subtitle += f" / {_confidence(metadata)} confidence intervals"
-    _sheet_heading(tab, _title(metadata), subtitle, XLSX_WIDTHS)
-    _sheet_header(tab, XLSX_HEADERS)
+    separate_outcomes = bool(metadata.get("outcomes"))
+    offset = int(separate_outcomes)
+    headings = ("Outcome", *XLSX_HEADERS) if separate_outcomes else XLSX_HEADERS
+    widths = (28, *XLSX_WIDTHS) if separate_outcomes else XLSX_WIDTHS
+    _sheet_heading(tab, _title(metadata), subtitle, widths)
+    _sheet_header(tab, headings)
+    formats = {
+        3: "0.0%", 4: "0.0%", 5: "0.0%", 6: '0.0" pp"', 7: '0.0" pp"', 8: "#,##0",
+        9: "#,##0", 10: "#,##0.0", 11: "#,##0", 12: "#,##0",
+    }
+    wrap = {column + offset for column in (1, 2, 14)}
+    if separate_outcomes:
+        wrap.add(1)
     _sheet_rows(
         tab,
         (
-            (
+            ((row["outcome"],) if separate_outcomes else ()) + (
                 row["table"], row["domain"], _published(row, "estimate"), _published(row, "lower"),
                 _published(row, "upper"), _points(row, "margin_of_error"), _points(row, "standard_error"),
                 _number(row.get("n")), _number(row.get("n_missing")), _number(row.get("effective_n")),
@@ -393,23 +425,24 @@ def _write_workbook(rows: list[dict], metadata: Mapping, path: Path):
             )
             for row in rows
         ),
-        {3: "0.0%", 4: "0.0%", 5: "0.0%", 6: '0.0" pp"', 7: '0.0" pp"', 8: "#,##0",
-         9: "#,##0", 10: "#,##0.0", 11: "#,##0", 12: "#,##0"},
-        {1, 2, 14},
+        {column + offset: format_code for column, format_code in formats.items()},
+        wrap,
     )
+    status_column = 13 + offset
     for row_number, row in enumerate(rows, 5):
-        tab.cell(row_number, 13).alignment = Alignment(horizontal="center", vertical="center")
+        tab.cell(row_number, status_column).alignment = Alignment(horizontal="center", vertical="center")
         if row["status"] != "publishable":
-            for column in (13, 14):
+            for column in (status_column, status_column + 1):
                 cell = tab.cell(row_number, column)
                 cell.fill = _fill(AMBER)
-                cell.font = Font(name="Calibri", size=11, color=OCHRE, bold=column == 13)
-    table = ExcelTable(displayName="CrosstabEstimates", ref=f"A4:P{tab.max_row}")
+                cell.font = Font(name="Calibri", size=11, color=OCHRE, bold=column == status_column)
+    last_column = get_column_letter(len(headings))
+    table = ExcelTable(displayName="CrosstabEstimates", ref=f"A4:{last_column}{tab.max_row}")
     table.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2", showRowStripes=False)
     tab.add_table(table)
-    tab.column_dimensions["O"].hidden = True
-    tab.column_dimensions["P"].hidden = True
-    tab.freeze_panes = "C5"
+    tab.column_dimensions[get_column_letter(len(headings) - 1)].hidden = True
+    tab.column_dimensions[last_column].hidden = True
+    tab.freeze_panes = f"{get_column_letter(3 + offset)}5"
 
     calibration = list(_calibration(metadata))
     if calibration:
@@ -507,6 +540,18 @@ def _groups(rows: list[dict]) -> dict[str, list[dict]]:
     return groups
 
 
+def _crosstab_tables(groups_by_outcome: Mapping[str | None, dict[str, list[dict]]]) -> list[CrosstabTable]:
+    tables = []
+    for outcome, groups in groups_by_outcome.items():
+        for table_id, group in groups.items():
+            caption = group[0]["table"]
+            if outcome is not None:
+                caption = f"{outcome} / {caption}"
+                table_id = json.dumps([outcome, json.loads(table_id)], ensure_ascii=False, separators=(",", ":"))
+            tables.append((table_id, caption, group))
+    return tables
+
+
 def _chart_identity(groups: dict[str, list[dict]], metadata: Mapping) -> str | None:
     explicit = metadata.get("chart_table_id")
     if explicit is not None:
@@ -550,7 +595,7 @@ def _display_calibration_row(row: tuple) -> tuple:
     return (*row[:2], *(_format(value, ",.1f") for value in row[2:5]), _format(row[5], ".1e"))
 
 
-def _write_crosstabs(groups: dict[str, list[dict]], metadata: Mapping, path: Path):
+def _write_crosstabs(tables: list[CrosstabTable], metadata: Mapping, path: Path):
     width, height = landscape(letter)
     heading = _fit_paragraphs(
         (_title(metadata),), width - 84, 40, 16, 10, "FFFFFF", "Crosstab title", bold=True,
@@ -573,9 +618,9 @@ def _write_crosstabs(groups: dict[str, list[dict]], metadata: Mapping, path: Pat
         page.restoreState()
 
     flowables = [_paragraph(_crosstab_intro(metadata), 10, SLATE), Spacer(1, 12)]
-    for group in groups.values():
+    for _, caption, rows in tables:
         flowables.append(_report_table(
-            group[0]["table"], CROSSTAB_HEADERS, [crosstab_display_row(row) for row in group],
+            caption, CROSSTAB_HEADERS, [crosstab_display_row(row) for row in rows],
             (174, 40, 43, 45, 50, 57, 40, 47, 47, 165),
             numeric_columns=set(range(1, 9)), flags=True,
         ))
@@ -944,14 +989,14 @@ def _write_board_html(
     _write_html(path, "Board brief", metadata, sections)
 
 
-def _write_crosstabs_html(groups: dict[str, list[dict]], metadata: Mapping, path: Path) -> None:
+def _write_crosstabs_html(tables: list[CrosstabTable], metadata: Mapping, path: Path) -> None:
     sections = [
         '<p><a href="board-summary.html">Board brief</a></p>',
         f"<section><h2>Crosstabs</h2><p>{escape_html(_crosstab_intro(metadata))}</p>",
     ]
     sections.extend(
-        _html_table(group[0]["table"], CROSSTAB_HEADERS, map(crosstab_display_row, group), table_id=table_id)
-        for table_id, group in groups.items()
+        _html_table(caption, CROSSTAB_HEADERS, map(crosstab_display_row, rows), table_id=table_id)
+        for table_id, caption, rows in tables
     )
     sections.append("</section><section><h2>Methods and sources</h2>")
     sections.append(_html_facts(_method_notes(metadata)))

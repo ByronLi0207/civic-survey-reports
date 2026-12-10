@@ -7,6 +7,7 @@ import json
 import re
 from collections import Counter
 from html.parser import HTMLParser
+from itertools import groupby
 from math import isclose, isfinite
 from pathlib import Path
 from xml.etree.ElementTree import Element, TreeBuilder
@@ -49,6 +50,27 @@ def _confidential(manifest: dict) -> bool:
     return manifest["format_version"] >= 4 and manifest["analysis"]["release_profile"] == "confidential"
 
 
+def _outcome_labels(manifest: dict) -> dict[str, str]:
+    if manifest["format_version"] < 5:
+        return {}
+    return {spreadsheet_text(label): label for label in manifest["analysis"]["outcomes"]}
+
+
+def _primary_outcome_rows(rows: list[dict], outcomes: dict[str, str]) -> list[dict]:
+    if not outcomes:
+        return rows
+    primary = next(iter(outcomes))
+    return [row for row in rows if row["outcome"] == primary]
+
+
+def _crosstab_heading(row: dict, table: str, outcomes: dict[str, str]) -> tuple[str, str]:
+    if not outcomes:
+        return row["table_id"], table
+    outcome = outcomes[row["outcome"]]
+    table_id = json.dumps([outcome, json.loads(row["table_id"])], ensure_ascii=False, separators=(",", ":"))
+    return table_id, f"{outcome} / {table}"
+
+
 def verify_release_profile(manifest: dict) -> None:
     if manifest["format_version"] < 4:
         return
@@ -56,6 +78,15 @@ def verify_release_profile(manifest: dict) -> None:
     profile = analysis.get("release_profile")
     if profile not in ("standard", "confidential") or report.get("release_profile") != profile:
         raise ValueError("Manifest and report release profiles differ or are unsupported")
+    if manifest["format_version"] >= 5:
+        outcomes = analysis.get("outcomes")
+        if (
+            not isinstance(outcomes, list) or not outcomes
+            or any(not isinstance(label, str) or not label.strip() for label in outcomes)
+            or len(_outcome_labels(manifest)) != len(outcomes)
+            or report.get("outcomes") != outcomes
+        ):
+            raise ValueError("Manifest and report outcome lists differ or have invalid labels")
     if profile == "confidential" and (
         analysis.get("disclosure") != "complementary"
         or manifest.get("inputs") != {}
@@ -73,20 +104,33 @@ def verify_csv(bundle: Path, manifest: dict) -> list[dict]:
     if not rows or dict(statuses) != manifest["cell_counts"]:
         raise ValueError("Estimate CSV and manifest have inconsistent cell counts")
     if manifest["format_version"] >= 2:
-        seen = set()
-        for row in rows:
-            factors, levels = json.loads(row["cell_id"])
-            if (
-                len(factors) != len(levels)
-                or cell_identity(factors, levels) != row["cell_id"]
-                or table_identity(factors) != row["table_id"]
-                or row["cell_id"] in seen
-            ):
-                raise ValueError("Estimate CSV has an invalid or duplicate cell identity")
-            seen.add(row["cell_id"])
         expected_tables = [OVERALL_TABLE_ID, *(table_identity(group) for group in manifest["analysis"]["domains"])]
-        if rows[0]["cell_id"] != OVERALL_CELL_ID or list(dict.fromkeys(row["table_id"] for row in rows)) != expected_tables:
-            raise ValueError("Estimate CSV and manifest have inconsistent table identities")
+        outcomes = _outcome_labels(manifest)
+        groups = [(None, rows)]
+        if outcomes:
+            groups = [(key, list(group)) for key, group in groupby(rows, key=lambda row: row.get("outcome"))]
+            if [key for key, _ in groups] != list(outcomes):
+                raise ValueError("Estimate CSV and manifest have inconsistent outcome order or labels")
+        primary_cells = [row["cell_id"] for row in groups[0][1]]
+        for _, group in groups:
+            seen = set()
+            for row in group:
+                factors, levels = json.loads(row["cell_id"])
+                if (
+                    len(factors) != len(levels)
+                    or cell_identity(factors, levels) != row["cell_id"]
+                    or table_identity(factors) != row["table_id"]
+                    or row["cell_id"] in seen
+                ):
+                    raise ValueError("Estimate CSV has an invalid or duplicate cell identity")
+                seen.add(row["cell_id"])
+            if (
+                group[0]["cell_id"] != OVERALL_CELL_ID
+                or list(dict.fromkeys(row["table_id"] for row in group)) != expected_tables
+            ):
+                raise ValueError("Estimate CSV and manifest have inconsistent table identities")
+            if outcomes and [row["cell_id"] for row in group] != primary_cells:
+                raise ValueError("Estimate CSV has different cell identities for different outcomes")
     elif rows[0]["table"] != "Overall":
         raise ValueError("Estimate CSV is missing its aggregate row")
     for row in rows:
@@ -165,10 +209,13 @@ def verify_calibration(workbook, manifest: dict) -> None:
 
 def verify_workbook(bundle: Path, rows: list[dict], manifest: dict) -> list[tuple[str, str]]:
     stable_ids = manifest["format_version"] >= 2
+    outcomes = _outcome_labels(manifest)
     workbook = load_workbook(bundle / "crosstabs.xlsx", read_only=True)
     try:
         sheet = workbook["Crosstabs"].values
         headings = [next(sheet) for _ in range(4)][-1]
+        if outcomes and headings[0] != "Outcome":
+            raise ValueError("Wave workbook must identify the outcome in its first column")
         workbook_rows = [dict(zip(headings, row)) for row in sheet]
         if manifest["format_version"] >= 3:
             verify_calibration(workbook, manifest)
@@ -177,10 +224,15 @@ def verify_workbook(bundle: Path, rows: list[dict], manifest: dict) -> list[tupl
     if len(workbook_rows) != len(rows):
         raise ValueError("Workbook and CSV cell counts differ")
     if stable_ids:
-        by_id = {row["Cell ID"]: row for row in workbook_rows}
-        if len(by_id) != len(rows) or set(by_id) != {row["cell_id"] for row in rows}:
+        if outcomes:
+            by_id = {(row["Outcome"], row["Cell ID"]): row for row in workbook_rows}
+            csv_ids = [(outcomes[row["outcome"]], row["cell_id"]) for row in rows]
+        else:
+            by_id = {row["Cell ID"]: row for row in workbook_rows}
+            csv_ids = [row["cell_id"] for row in rows]
+        if len(by_id) != len(rows) or set(by_id) != set(csv_ids):
             raise ValueError("Workbook and CSV cell identities differ")
-        workbook_rows = [by_id[row["cell_id"]] for row in rows]
+        workbook_rows = [by_id[identity] for identity in csv_ids]
     display_labels = []
     for xlsx, csv_row in zip(workbook_rows, rows):
         if (
@@ -291,7 +343,9 @@ def verify_pdf_content(
         raise ValueError("Board summary is not one page")
     text = board.pages[0].extract_text()
     board_text = compact(text)
-    overall = rows[0]
+    outcomes = _outcome_labels(manifest)
+    board_rows = _primary_outcome_rows(rows, outcomes)
+    overall, *subgroups = board_rows
     confidence = f"{manifest['report']['confidence_level']:.0%}"
     estimate, interval = "Withheld", "-"
     if overall["status"] == "publishable":
@@ -299,8 +353,8 @@ def verify_pdf_content(
         interval = f"{float(overall['lower']):.1%} to {float(overall['upper']):.1%}"
     support_n = "-" if _confidential(manifest) else f"{int(overall['n']):,}"
     headline = f"Overall estimate {estimate} {confidence} confidence interval {interval} Valid responses {support_n}"
-    withheld = sum(row["status"] != "publishable" for row in rows[1:])
-    group_count = f"{withheld:,} of {len(rows) - 1:,} subgroup estimates withheld"
+    withheld = sum(row["status"] != "publishable" for row in subgroups)
+    group_count = f"{withheld:,} of {len(subgroups):,} subgroup estimates withheld"
     if compact(headline) not in board_text or compact(group_count) not in board_text:
         raise ValueError("Board summary and CSV headline or subgroup counts differ")
     if manifest["format_version"] >= 4:
@@ -309,13 +363,27 @@ def verify_pdf_content(
         scope_and_headline = compact(" ".join((*board_scope_lines(manifest["report"]), headline)))
         if scope_and_headline not in board_text:
             raise ValueError("Board population or reporting period differs from the manifest")
+        if outcomes:
+            primary = next(iter(outcomes.values()))
+            if compact(f"BOARD BRIEF {primary} {scope_and_headline}") not in board_text:
+                raise ValueError("Board PDF title differs from the primary outcome")
     if manifest["format_version"] >= 3:
-        verify_board_chart(text, rows, display_labels, manifest, group_count)
+        verify_board_chart(text, board_rows, display_labels[:len(board_rows)], manifest, group_count)
 
     crosstabs = PdfReader(bundle / "crosstabs.pdf")
     crosstabs_text = compact("".join(page.extract_text() for page in crosstabs.pages))
     cursor = 0
-    for row, (_, domain) in zip(rows, display_labels):
+    previous_table = None
+    for row, (table, domain) in zip(rows, display_labels):
+        if outcomes:
+            table_id, caption = _crosstab_heading(row, table, outcomes)
+            if table_id != previous_table:
+                heading = compact(caption)
+                position = crosstabs_text.find(heading, cursor)
+                if position == -1:
+                    raise ValueError(f"Crosstab PDF is missing the {caption!r} outcome table")
+                cursor = position + len(heading)
+                previous_table = table_id
         row_text = compact(" ".join(_crosstab_cells(row, domain, _confidential(manifest))))
         position = crosstabs_text.find(row_text, cursor)
         if position == -1:
@@ -479,14 +547,17 @@ def verify_html_content(
     report = manifest["report"]
     analysis = manifest["analysis"]
     title = report["title"]
+    outcomes = _outcome_labels(manifest)
+    board_title = next(iter(outcomes.values()), title)
     scope = [("p", f"Population: {report['population']}"), ("p", f"Reporting period: {report['period']}")]
     confidential = _confidential(manifest)
-    overall, *subgroups = rows
+    board_rows = _primary_outcome_rows(rows, outcomes)
+    overall, *subgroups = board_rows
     available = overall["status"] == "publishable"
     withheld = sum(row["status"] != "publishable" for row in subgroups)
     estimate = f"{float(overall['estimate']):.1%}" if available else "Withheld"
     interval = f"{float(overall['lower']):.1%} to {float(overall['upper']):.1%}" if available else "-"
-    board = [("h1", title), ("p", "Board brief"), *scope, ("h2", "Overall")]
+    board = [("h1", board_title), ("p", "Board brief"), *scope, ("h2", "Overall")]
     board.extend(_facts_text((
         ("Overall estimate", estimate),
         (f"{report['confidence_level']:.0%} confidence interval", interval),
@@ -494,15 +565,14 @@ def verify_html_content(
     )))
     if not available and (reason := reason_text(overall)):
         board.append(("p", reason))
-    groups: dict[str, list[tuple[dict, str, str]]] = {}
-    for row, (table, domain) in zip(rows, display_labels):
-        groups.setdefault(row["table_id"], []).append((row, table, domain))
-
     board_tables = []
     if analysis["chart_table"] is not None:
         board.append(("h2", "Subgroup estimates"))
         table_id = table_identity(analysis["chart_table"])
-        series = groups[table_id]
+        series = [
+            (row, table, domain) for row, (table, domain) in zip(board_rows, display_labels)
+            if row["table_id"] == table_id
+        ]
         chart_rows = [
             (domain, *(f"{float(row[field]):.1%}" if row[field] else "-" for field in ("estimate", "lower", "upper")),
              STATUS_LABEL[row["status"]])
@@ -522,7 +592,7 @@ def verify_html_content(
         )),
         ("p", _board_note(report)), ("a", "Detailed crosstabs and methods"),
     ])
-    _verify_html(bundle / "board-summary.html", f"Board brief - {title}", "crosstabs.html", board, board_tables)
+    _verify_html(bundle / "board-summary.html", f"Board brief - {board_title}", "crosstabs.html", board, board_tables)
 
     crosstabs = [
         ("h1", title), ("p", "Survey crosstabs"), *scope, ("a", "Board brief"), ("h2", "Crosstabs"),
@@ -530,6 +600,10 @@ def verify_html_content(
     ]
     headers = ("Domain", "Valid n", "Missing n", "Kish n", "Estimate", "Margin of error", "SE",
                "CI lower", "CI upper", "Status and reason")
+    groups: dict[str, list[tuple[dict, str, str]]] = {}
+    for row, (table, domain) in zip(rows, display_labels):
+        table_id, caption = _crosstab_heading(row, table, outcomes)
+        groups.setdefault(table_id, []).append((row, caption, domain))
     tables = [
         _expected_table(table_id, series[0][1], headers, (
             _crosstab_cells(row, domain, confidential) for row, _, domain in series
@@ -611,7 +685,7 @@ def verify(
         raise ValueError("Bundle directory and manifest must be present, without symlinks")
     manifest_bytes = manifest_path.read_bytes()
     manifest = json.loads(manifest_bytes)
-    if manifest["format_version"] not in (1, 2, 3, 4):
+    if manifest["format_version"] not in (1, 2, 3, 4, 5):
         raise ValueError("Unsupported manifest format version")
     verify_release_profile(manifest)
     artifacts = manifest["artifacts"]

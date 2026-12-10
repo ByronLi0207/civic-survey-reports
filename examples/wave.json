@@ -1,0 +1,16 @@
+{
+  "title": "Resident services survey",
+  "population": "Adults in the Central and Outlying districts",
+  "period": "Autumn wave",
+  "survey_source": "Illustrative resident survey",
+  "margins_source": "Illustrative adult population totals",
+  "outcomes": ["Service satisfaction", "Hours support"],
+  "domains": ["district"],
+  "disclosure": "precision",
+  "reliability": {
+    "min_n": 10,
+    "min_effective_n": 8,
+    "max_ci_width": 0.8
+  },
+  "analysis_notes": ["This small simulated survey uses illustrative publication thresholds."]
+}
