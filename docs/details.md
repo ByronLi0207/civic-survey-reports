@@ -76,6 +76,52 @@ See output/wave/manifest.json for the file list.
 
 List the binary columns in `outcomes` in the settings file. Calibration uses the whole sample once. Each estimate uses the nonblank responses for its outcome. The crosstabs, workbook and CSV include every outcome. The board brief uses the first outcome.
 
+## Compare two survey waves
+
+Use the report directory from each `run-wave` or `run` with its original
+`manifest.json` and `estimates.csv` together. The command accepts format 4
+and 5 bundles. Check that the two waves cover comparable populations, outcome
+definitions, group boundaries and methods before passing `--confirm-comparable`.
+Keep outcome labels and raw group keys consistent across waves. For a
+single-outcome `run`, the report title is the outcome label.
+
+The [synthetic transit fieldwork](../examples/transit-fieldwork.csv) has 64
+interviews each for October and November 2026. Final weights represent rider
+trips. The example script keeps the ward and sampled shift keys. It codes waits
+over 15 minutes and service ratings of 4 or 5 as yes and leaves blank answers
+blank.
+
+```sh
+python3 examples/prepare_transit.py examples/transit-fieldwork.csv output/transit
+for month in 10 11; do
+  uv run --locked --python 3.13 civic-survey run-wave \
+    --input "output/transit/transit-2026-$month.csv" \
+    --config "output/transit/transit-2026-$month.json" \
+    --formats csv --output "output/transit/report-$month"
+done
+uv run --locked --python 3.13 civic-survey compare-waves \
+  --earlier output/transit/report-10 --later output/transit/report-11 \
+  --confirm-comparable --output output/transit/comparison.csv
+```
+
+```text
+Compared 6 of 10 cells across 2 outcomes.
+Wrote output/transit/comparison.csv.
+```
+
+| Outcome | Group | October 2026 (95% interval) | November 2026 (95% interval) | Change (percentage points) |
+| --- | --- | --- | --- | ---: |
+| Waited more than 15 minutes | All respondents | 42.2% (21.9% to 62.6%) | 28.6% (9.2% to 47.9%) | -13.6 |
+| Waited more than 15 minutes | East | 35.3% (0.0% to 71.0%) | Suppressed | |
+| Rated service 4 or 5 of 5 | All respondents | 60.6% (33.9% to 87.2%) | 70.3% (41.6% to 99.0%) | +9.8 |
+
+Use `--output output/transit/comparison.xlsx` for a filterable Excel workbook
+with group keys stored as text. The UTF-8 CSV also opens in Excel. Both files
+include the original cell ID, each period's screening status, its confidence
+level, weighting method and screening settings. Change is later minus earlier,
+calculated from the unrounded estimates. It is blank when either estimate is
+screened out or absent. Use a design-based contrast for inference on the change.
+
 ## Prepare the input files
 
 The respondent CSV has one row per person. Include the design columns and the columns used in the report.

@@ -1,0 +1,133 @@
+ interview MONTH ,Service period,Sampled route shift,WARD,Final survey weight,Wait at boarding (minutes),Overall service rating (1-5)
+ 10/2026 ,Weekday AM,10-route-11,North," 1,022.55 ",29,2
+2026-10-15,Weekday AM,10-route-11,West,1076.74,3,4
+10/15/2026,Weekday AM,10-route-11,East,984.53,13,3
+2026-10,Weekday AM,10-route-11,Central,929.00,15,3
+2026-10,Weekday AM,10-route-11,West,1194.06,26,4
+
+,,,,,,
+2026-10,Weekday AM,10-route-11,Central," 1,211.14 ",16,4
+2026-10,Weekday AM,10-route-11,North,1057.18,7,
+2026-10,Weekday AM,10-route-11,East,939.32,14,1
+2026-10,Weekday AM,10-route-12,East,833.30,18,1
+ 10/2026 ,Weekday AM,10-route-12,West,914.99,31,5
+2026-10-15,Weekday AM,10-route-12,Central, 944.77 ,8,4
+10/15/2026,Weekday AM,10-route-12,West,933.82,23,5
+2026-10,Weekday AM,10-route-12,North,1220.34,14,5
+2026-10,Weekday AM,10-route-12,East,851.32,8,5
+2026-10,Weekday AM,10-route-12,Central,1170.56,9,
+2026-10,Weekday AM,10-route-12,North," 1,001.52 ",30,4
+2026-10,Weekday midday,10-route-21,Central,1115.69,15,4
+2026-10,Weekday midday,10-route-21,East,949.19,23,1
+ 10/2026 ,Weekday midday,10-route-21,East,1077.31,6,2
+2026-10-15,Weekday midday,10-route-21,West,1034.19,34,4
+10/15/2026,Weekday midday,10-route-21,North," 1,129.73 ",25,3
+2026-10,Weekday midday,10-route-21,Central,1260.15,24,1
+2026-10,Weekday midday,10-route-21,North,1017.62,17,5
+2026-10,Weekday midday,10-route-21,West,1268.80,31,2
+2026-10,Weekday midday,10-route-22,East,1286.26,13,3
+2026-10,Weekday midday,10-route-22,East," 1,039.90 ",4,4
+2026-10,Weekday midday,10-route-22,West,1184.80,10,
+ 10/2026 ,Weekday midday,10-route-22,North,1004.43,11,1
+2026-10-15,Weekday midday,10-route-22,North,1041.26,,4
+10/15/2026,Weekday midday,10-route-22,Central,1298.43,3,5
+2026-10,Weekday midday,10-route-22,Central," 1,003.53 ",7,4
+2026-10,Weekday midday,10-route-22,West,1198.28,30,5
+2026-10,Weekday PM,10-route-31,West,1097.56,23,2
+2026-10,Weekday PM,10-route-31,East,1387.16,10,1
+2026-10,Weekday PM,10-route-31,North,1079.94,9,4
+2026-10,Weekday PM,10-route-31,Central, 928.83 ,33,1
+ 10/2026 ,Weekday PM,10-route-31,East,1095.31,20,4
+2026-10-15,Weekday PM,10-route-31,West,1335.83,24,5
+10/15/2026,Weekday PM,10-route-31,North,1269.00,15,4
+2026-10,Weekday PM,10-route-31,Central,1024.88,3,3
+2026-10,Weekday PM,10-route-32,North," 1,253.35 ",12,5
+2026-10,Weekday PM,10-route-32,Central,1033.81,21,4
+2026-10,Weekday PM,10-route-32,North,1397.87,17,1
+2026-10,Weekday PM,10-route-32,East,908.72,23,1
+2026-10,Weekday PM,10-route-32,West,1190.21,6,2
+ 10/2026 ,Weekday PM,10-route-32,East, 996.92 ,29,5
+2026-10-15,Weekday PM,10-route-32,Central,1053.47,5,3
+10/15/2026,Weekday PM,10-route-32,West,998.73,4,4
+2026-10,Weekend,10-route-41,West,1378.39,12,4
+2026-10,Weekend,10-route-41,North,1467.69,5,5
+2026-10,Weekend,10-route-41,Central," 1,347.75 ",24,5
+2026-10,Weekend,10-route-41,Central,1294.47,8,5
+2026-10,Weekend,10-route-41,East,1377.49,31,5
+2026-10,Weekend,10-route-41,North,1051.94,5,4
+ 10/2026 ,Weekend,10-route-41,West,1442.60,3,5
+2026-10-15,Weekend,10-route-41,East," 1,098.86 ",7,
+10/15/2026,Weekend,10-route-42,West,1109.45,13,2
+2026-10,Weekend,10-route-42,Central,1411.62,31,3
+2026-10,Weekend,10-route-42,Central,1470.83,3,4
+2026-10,Weekend,10-route-42,East,1461.74,4,
+2026-10,Weekend,10-route-42,East," 1,168.19 ",9,4
+2026-10,Weekend,10-route-42,North,1227.94,10,3
+2026-10,Weekend,10-route-42,West,1018.25,28,2
+ 10/2026 ,Weekend,10-route-42,North,1471.93,29,4
+ 11/2026 ,Weekday AM,11-route-11,North, 945.11 ,7,4
+2026-11-15,Weekday AM,11-route-11,East,1164.20,28,4
+11/15/2026,Weekday AM,11-route-11,Central,897.85,20,5
+2026-11,Weekday AM,11-route-11,West,1119.92,13,
+2026-11,Weekday AM,11-route-11,North,1179.93,29,4
+
+,,,,,,
+2026-11,Weekday AM,11-route-11,Central, 866.72 ,5,4
+2026-11,Weekday AM,11-route-11,West,862.05,15,5
+2026-11,Weekday AM,11-route-11,East,892.24,9,4
+2026-11,Weekday AM,11-route-12,Central,1115.13,13,5
+ 11/2026 ,Weekday AM,11-route-12,West,1022.26,10,
+2026-11-15,Weekday AM,11-route-12,North, 989.91 ,6,5
+11/15/2026,Weekday AM,11-route-12,West,1125.99,,1
+2026-11,Weekday AM,11-route-12,Central,1060.35,25,4
+2026-11,Weekday AM,11-route-12,East,1141.47,24,5
+2026-11,Weekday AM,11-route-12,East,958.69,32,3
+2026-11,Weekday AM,11-route-12,North, 965.17 ,11,5
+2026-11,Weekday midday,11-route-21,Central,1152.54,4,5
+2026-11,Weekday midday,11-route-21,West,887.57,6,4
+ 11/2026 ,Weekday midday,11-route-21,East,1127.52,9,1
+2026-11-15,Weekday midday,11-route-21,Central,1175.03,16,4
+11/15/2026,Weekday midday,11-route-21,East," 1,010.83 ",12,4
+2026-11,Weekday midday,11-route-21,North,1052.69,24,4
+2026-11,Weekday midday,11-route-21,West,1094.61,4,2
+2026-11,Weekday midday,11-route-21,North,1254.12,,5
+2026-11,Weekday midday,11-route-22,West,992.61,4,3
+2026-11,Weekday midday,11-route-22,Central," 1,008.44 ",12,4
+2026-11,Weekday midday,11-route-22,East,1057.69,5,3
+ 11/2026 ,Weekday midday,11-route-22,West,1002.88,15,2
+2026-11-15,Weekday midday,11-route-22,North,970.64,8,5
+11/15/2026,Weekday midday,11-route-22,Central,1113.45,9,
+2026-11,Weekday midday,11-route-22,East, 935.57 ,11,4
+2026-11,Weekday midday,11-route-22,North,1118.82,8,5
+2026-11,Weekday PM,11-route-31,North,1042.36,34,1
+2026-11,Weekday PM,11-route-31,West,909.14,28,5
+2026-11,Weekday PM,11-route-31,Central,1324.50,5,4
+2026-11,Weekday PM,11-route-31,West," 1,239.80 ",19,4
+ 11/2026 ,Weekday PM,11-route-31,East,1004.80,6,5
+2026-11-15,Weekday PM,11-route-31,Central,943.28,16,4
+11/15/2026,Weekday PM,11-route-31,East,1094.53,13,4
+2026-11,Weekday PM,11-route-31,North,1054.01,16,4
+2026-11,Weekday PM,11-route-32,Central," 1,231.37 ",6,4
+2026-11,Weekday PM,11-route-32,Central,999.90,14,
+2026-11,Weekday PM,11-route-32,East,1264.18,12,5
+2026-11,Weekday PM,11-route-32,North,1286.80,16,2
+2026-11,Weekday PM,11-route-32,West,1059.45,12,
+ 11/2026 ,Weekday PM,11-route-32,East, 918.09 ,9,5
+2026-11-15,Weekday PM,11-route-32,West,1086.39,,2
+11/15/2026,Weekday PM,11-route-32,North,938.50,12,5
+2026-11,Weekend,11-route-41,West,1350.41,14,4
+2026-11,Weekend,11-route-41,Central,1014.36,34,4
+2026-11,Weekend,11-route-41,North," 1,169.93 ",,4
+2026-11,Weekend,11-route-41,North,1048.28,12,5
+2026-11,Weekend,11-route-41,West,1232.97,9,3
+2026-11,Weekend,11-route-41,East,1332.48,5,4
+ 11/2026 ,Weekend,11-route-41,East,1183.87,5,5
+2026-11-15,Weekend,11-route-41,Central," 1,365.54 ",6,5
+11/15/2026,Weekend,11-route-42,Central,1158.42,6,2
+2026-11,Weekend,11-route-42,West,1426.52,15,4
+2026-11,Weekend,11-route-42,West,1106.09,12,1
+2026-11,Weekend,11-route-42,East,1469.44,31,1
+2026-11,Weekend,11-route-42,Central, 976.76 ,3,5
+2026-11,Weekend,11-route-42,East,1070.49,23,1
+2026-11,Weekend,11-route-42,North,1038.97,10,3
+ 11/2026 ,Weekend,11-route-42,North,1312.37,12,1

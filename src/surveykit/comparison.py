@@ -1,0 +1,246 @@
+"""Compare published estimates from two survey waves."""
+
+import csv
+import json
+import math
+import os
+import tempfile
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+from .cli import XLSX_INVALID_TEXT, _column_indices, _xlsx_text_error, read_csv, spreadsheet_text
+from .reports import RELEASE_LABEL, STATUS, WEIGHTING_LABEL, write_comparison_workbook
+from .statistics import OVERALL_CELL_ID, OVERALL_TABLE_ID, ReliabilityRules, cell_identity, table_identity
+
+
+HEADERS = (
+    "Outcome", "Table", "Group",
+    "Earlier period", "Earlier estimate (%)", "Earlier interval low (%)", "Earlier interval high (%)",
+    "Earlier screening",
+    "Later period", "Later estimate (%)", "Later interval low (%)", "Later interval high (%)", "Later screening",
+    "Change (percentage points)", "Cell ID",
+    "Earlier confidence level (%)", "Later confidence level (%)", "Earlier weighting", "Later weighting",
+    "Earlier screening settings", "Later screening settings",
+)
+ESTIMATE_COLUMNS = ("estimate", "lower", "upper")
+NOT_IN_WAVE = (None, None, None, "Not in this wave")
+
+
+@dataclass(frozen=True)
+class Cell:
+    table: str
+    group: str
+    estimate: float | None
+    lower: float | None
+    upper: float | None
+    status: str
+
+    def display(self) -> tuple:
+        points = tuple(value * 100 if value is not None else None for value in (self.estimate, self.lower, self.upper))
+        return (*points, STATUS[self.status])
+
+
+@dataclass(frozen=True)
+class Wave:
+    period: str
+    confidence: float
+    weighting: str
+    screening: str
+    outcomes: tuple[str, ...]
+    cells: dict[tuple[str, str], Cell]
+
+
+def _cell_id(value: str, table: str, tables: set[str], location: str) -> tuple[str, list[str]]:
+    try:
+        factors, levels = json.loads(value)
+        if (
+            not isinstance(factors, list) or not isinstance(levels, list)
+            or len(factors) != len(levels)
+            or any(not isinstance(item, str) for item in factors + levels)
+            or table not in tables or table != table_identity(factors)
+        ):
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError(f"{location}, column 'cell_id': invalid cell or table ID. Export the wave again.") from None
+    return cell_identity(factors, levels), levels
+
+
+def _published_values(row: dict[str, str], location: str) -> tuple:
+    published = row["status"] == "publishable"
+    values = []
+    for column in ESTIMATE_COLUMNS:
+        text = row[column].strip()
+        if not published:
+            if text:
+                raise ValueError(f"{location}, column {column!r}: screened values must be blank. Export the wave again.")
+            values.append(None)
+            continue
+        try:
+            value = float(text)
+        except ValueError:
+            value = math.nan
+        if not 0 <= value <= 1:
+            raise ValueError(
+                f"{location}, column {column!r}: enter a proportion from 0 to 1 with a decimal point, "
+                "or export the wave again."
+            )
+        values.append(value)
+    if published and not values[1] <= values[0] <= values[2]:
+        raise ValueError(f"{location}, columns 'lower' and 'upper': the interval must contain the estimate.")
+    return tuple(values)
+
+
+def _validate_excel_text(text: str, location: str) -> None:
+    if invalid := XLSX_INVALID_TEXT.search(text):
+        raise _xlsx_text_error(location, invalid[0])
+    if len(text) > 32767:
+        raise ValueError(f"{location}: Excel limits cell text to 32,767 characters. Use CSV or shorten the label.")
+
+
+def _read_cells(path: Path, outcomes: tuple[str, ...], *, multi: bool, tables: set[str], xlsx: bool) -> dict:
+    filename = str(path)
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError as error:
+        raise ValueError(f"{path}: missing estimate file. Export the wave with --formats csv.") from error
+    header_line, header, rows = read_csv(content, filename, fold_columns=True)
+    required = ["table", "domain", "table_id", "cell_id", "status", *ESTIMATE_COLUMNS]
+    if multi:
+        required.append("outcome")
+    columns = _column_indices(header, {name: name for name in required}, f"{filename} line {header_line}")
+    outcome_names = {spreadsheet_text(outcome): outcome for outcome in outcomes}
+    cells = {}
+    for line, record in rows:
+        if not any(value.strip() for value in record):
+            continue
+        location = f"{filename} line {line}"
+        row = {name: record[index] for name, index in columns.items()}
+        outcome = outcome_names.get(row["outcome"]) if multi else outcomes[0]
+        if outcome is None:
+            raise ValueError(f"{location}, column 'outcome': use an outcome named in manifest.json.")
+        cell_id, levels = _cell_id(row["cell_id"], row["table_id"].strip(), tables, location)
+        key = (outcome, cell_id)
+        if key in cells:
+            raise ValueError(f"{location}, column 'cell_id': duplicate cell for this outcome. Export the wave again.")
+        status = row["status"].strip().casefold()
+        if status not in STATUS:
+            raise ValueError(f"{location}, column 'status': unknown screening status. Export the wave again.")
+        row["status"] = status
+        group = levels[0] if len(levels) == 1 else row["domain"]
+        if xlsx:
+            _validate_excel_text(row["table"], f"{location}, column 'table'")
+            _validate_excel_text(cell_id, f"{location}, column 'cell_id'")
+            field = "cell_id" if len(levels) == 1 else "domain"
+            _validate_excel_text(group, f"{location}, column {field!r}")
+        cells[key] = Cell(row["table"], group, *_published_values(row, location), status)
+    return cells
+
+
+def _read_wave(bundle: Path, *, xlsx: bool) -> Wave:
+    path = bundle / "manifest.json"
+    try:
+        manifest = json.loads(path.read_bytes())
+    except FileNotFoundError as error:
+        raise ValueError(f"{path}: missing manifest. Use a report directory from run or run-wave.") from error
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{path} line {error.lineno}, column {error.colno}: invalid JSON. Export the wave again.") from error
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{path}: invalid text encoding. Export the wave again.") from error
+    try:
+        if manifest["format_version"] not in (4, 5):
+            raise ValueError("use a format 4 or 5 bundle")
+        report, analysis = manifest["report"], manifest["analysis"]
+        period = report["period"]
+        multi = manifest["format_version"] == 5
+        outcomes = tuple(analysis["outcomes"]) if multi else (report["title"],)
+        if (
+            not isinstance(period, str) or not period.strip()
+            or (multi and not isinstance(analysis["outcomes"], list))
+            or not outcomes or any(not isinstance(name, str) or not name.strip() for name in outcomes)
+            or len({spreadsheet_text(name) for name in outcomes}) != len(outcomes)
+        ):
+            raise ValueError("check the reporting period and outcome labels")
+        tables = {OVERALL_TABLE_ID, *(table_identity(group) for group in analysis["domains"])}
+        confidence = analysis["confidence_level"]
+        if type(confidence) not in (int, float) or not 0 < confidence < 1:
+            raise ValueError("check the confidence level")
+        weighting = WEIGHTING_LABEL[analysis["weighting"]]
+        rules = ReliabilityRules(**manifest["release_rules"])
+        policy = RELEASE_LABEL[analysis["disclosure"]]
+        profile = analysis["release_profile"]
+        lonely = manifest["design"]["lonely_psu"]
+        screening = (
+            f"{policy} ({profile} profile). Minimum {rules.min_n} responses, "
+            f"{rules.min_effective_n:g} effective responses and {rules.min_degrees_of_freedom} "
+            f"design degrees of freedom. Maximum untrimmed interval width {100 * rules.max_ci_width:g} "
+            f"percentage points. Singleton PSU policy {lonely}."
+        )
+        counts = manifest["cell_counts"]
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"{path}: invalid wave settings ({error}). Export the wave again.") from error
+
+    if xlsx:
+        _validate_excel_text(period, f"{path}, field 'report.period'")
+        _validate_excel_text(screening, f"{path}, screening settings")
+        field = "analysis.outcomes" if multi else "report.title"
+        for outcome in outcomes:
+            _validate_excel_text(outcome, f"{path}, field {field!r}")
+    estimates = bundle / "estimates.csv"
+    cells = _read_cells(estimates, outcomes, multi=multi, tables=tables, xlsx=xlsx)
+    if Counter(cell.status for cell in cells.values()) != counts or any(
+        (outcome, OVERALL_CELL_ID) not in cells for outcome in outcomes
+    ):
+        raise ValueError(f"{estimates}: cells do not match {path}. Use both files from the same wave export.")
+    return Wave(period, confidence * 100, weighting, screening, outcomes, cells)
+
+
+def compare_waves(earlier: Path, later: Path, output: Path) -> tuple[int, int, int]:
+    suffix = output.suffix.casefold()
+    if suffix not in (".csv", ".xlsx"):
+        raise ValueError(f"{output}: choose a file ending in .csv or .xlsx.")
+    if os.path.lexists(output):
+        raise ValueError(f"{output}: output file already exists. Choose a new file.")
+    xlsx = suffix == ".xlsx"
+    first, second = _read_wave(earlier, xlsx=xlsx), _read_wave(later, xlsx=xlsx)
+    order = {outcome: index for index, outcome in enumerate(dict.fromkeys((*first.outcomes, *second.outcomes)))}
+    cells = second.cells | first.cells
+    keys = sorted(cells, key=lambda key: (
+        order[key[0]], key[1] != OVERALL_CELL_ID, cells[key].table, cells[key].group,
+    ))
+    rows = []
+    paired = 0
+    for key in keys:
+        outcome, cell_id = key
+        one = first.cells.get(key)
+        two = second.cells.get(key)
+        change = None
+        if one is not None and two is not None and one.estimate is not None and two.estimate is not None:
+            change = (two.estimate - one.estimate) * 100
+            paired += 1
+        rows.append((
+            outcome, cells[key].table, cells[key].group,
+            first.period, *(one.display() if one is not None else NOT_IN_WAVE),
+            second.period, *(two.display() if two is not None else NOT_IN_WAVE),
+            change, cell_id, first.confidence, second.confidence, first.weighting, second.weighting,
+            first.screening, second.screening,
+        ))
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".survey-comparison-", dir=output.parent) as directory:
+        stage = Path(directory) / output.name
+        if xlsx:
+            write_comparison_workbook(stage, HEADERS, rows)
+        else:
+            with stage.open("w", encoding="utf-8-sig", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(HEADERS)
+                writer.writerows(
+                    [spreadsheet_text(value) if isinstance(value, str) else value for value in row]
+                    for row in rows
+                )
+        try:
+            os.link(stage, output)
+        except FileExistsError as error:
+            raise ValueError(f"{output}: output file already exists. Choose a new file.") from error
+    return paired, len(rows), len(order)

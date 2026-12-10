@@ -728,6 +728,14 @@ def main(argv: list[str] | None = None) -> int:
     demo.add_argument("--cache", type=Path, default=Path(".survey-cache"), help="public input cache")
     demo.add_argument("--offline", action="store_true", help="use complete cached source files")
     demo.add_argument("--output", type=Path, default=Path("output/demo"), help="output directory that does not exist yet")
+    comparison = commands.add_parser("compare-waves", help="compare published estimates from two waves")
+    comparison.add_argument("--earlier", required=True, type=Path, help="earlier report directory with estimates.csv")
+    comparison.add_argument("--later", required=True, type=Path, help="later report directory with estimates.csv")
+    comparison.add_argument(
+        "--confirm-comparable", action="store_true", required=True,
+        help="confirm that the populations, outcomes, groups and methods are comparable",
+    )
+    comparison.add_argument("--output", required=True, type=Path, help="new .csv or .xlsx file")
     for command, help_text in (
         ("run", "run a survey wave from local CSV files"),
         ("run-wave", "report multiple binary outcomes from one survey wave"),
@@ -745,6 +753,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     formats = getattr(args, "formats", None)
     try:
+        if args.command == "compare-waves":
+            from .comparison import compare_waves
+
+            paired, total, outcomes = compare_waves(args.earlier, args.later, args.output)
+            label = "outcome" if outcomes == 1 else "outcomes"
+            print(f"Compared {paired} of {total} cells across {outcomes} {label}.")
+            print(f"Wrote {args.output}.")
+            return 0
         if os.path.lexists(args.output):
             raise ValueError("output directory already exists; choose a new directory")
         if args.command == "demo":

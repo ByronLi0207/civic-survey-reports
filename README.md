@@ -47,6 +47,7 @@ Follow the example links for commands you can run from the repository root.
 | Prepare a confidential export | `run` with `--config examples/report-confidential.json` | [Confidential export](docs/details.md#prepare-a-confidential-export) |
 | Save private diagnostics | `run` with `--config examples/report-confidential.json --analyst-diagnostics output/private/quarter-diagnostics.json` | [Private diagnostics](docs/details.md#save-private-diagnostics) |
 | Report several outcomes from one survey wave | `run-wave` with `--input`, `--margins`, `--config` and `--output` | [Several outcomes](docs/details.md#report-several-outcomes-in-one-wave) |
+| Compare estimates from two survey waves | `compare-waves` with `--earlier`, `--later`, `--confirm-comparable` and `--output` | [Wave comparison](docs/details.md#compare-two-survey-waves) |
 | Choose which files to write | `run` or `run-wave` with `--formats xlsx,csv` | [Output formats](docs/details.md#choose-output-formats) |
 | Use approved final weights | `run` with `--config examples/report-supplied.json` and omit `--margins` | [Final weights](deliverables/runbook.md#use-approved-final-weights) |
 | Check the bundle from Try it (all formats by default) | `uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter` | [Check the bundle](deliverables/runbook.md#3-verify-before-circulating) |

@@ -1,0 +1,17 @@
+{
+  "title": "Municipal bus rider survey",
+  "population": "Rider trips on municipal buses",
+  "survey_source": "Synthetic transit fieldwork",
+  "weighting": "supplied",
+  "weights_source": "Simulated final rider-trip weights",
+  "outcomes": ["Waited more than 15 minutes", "Rated service 4 or 5 of 5"],
+  "domains": ["Ward"],
+  "disclosure": "precision",
+  "reliability": {
+    "min_n": 10,
+    "min_effective_n": 8,
+    "min_degrees_of_freedom": 4,
+    "max_ci_width": 0.8
+  },
+  "analysis_notes": ["This small synthetic sample uses illustrative publication thresholds."]
+}
