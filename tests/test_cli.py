@@ -71,6 +71,20 @@ def test_run_explains_screening_and_separate_disclosure_review(tmp_path, capsys,
     ]
 
 
+def test_workbook_reports_screening_width_in_percentage_points(tmp_path):
+    bundle = tmp_path / "quarter"
+    assert call_custom(bundle) == 0
+    workbook = load_workbook(bundle / "crosstabs.xlsx", read_only=True)
+    try:
+        assert any(
+            "The maximum untrimmed interval width in percentage points is 30." in details
+            for topic, details in workbook["Notes"].values
+            if topic == "Analysis note"
+        )
+    finally:
+        workbook.close()
+
+
 def test_run_identifies_unsupported_title_and_leaves_no_partial_reports(tmp_path, capsys):
     settings = json.loads((EXAMPLES / "report.json").read_text(encoding="utf-8"))
     settings["title"] = "\u5e02\u6c11\u670d\u52d9\u8abf\u67e5"
@@ -427,7 +441,10 @@ def test_fractional_precision_limit_is_reported_without_integer_rounding(tmp_pat
     assert call_custom(path, config=config) == 0
     manifest = json.loads((path / "manifest.json").read_text())
     assert manifest["release_rules"]["max_ci_width"] == 0.005
-    assert any("maximum untrimmed interval width is 0.5%" in note for note in manifest["report"]["analysis_notes"])
+    assert any(
+        "maximum untrimmed interval width in percentage points is 0.5." in note
+        for note in manifest["report"]["analysis_notes"]
+    )
     with (path / "estimates.csv").open(newline="") as stream:
         assert "95% interval width exceeds 0.5 percentage points" in next(csv.DictReader(stream))["reasons"]
 

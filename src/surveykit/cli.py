@@ -605,7 +605,8 @@ def build_bundle(
             "Screening requires at least "
             f"{rule_values['min_n']} responses, {rule_values['min_effective_n']:g} effective responses "
             f"and {rule_values['min_degrees_of_freedom']} domain design degrees of freedom. "
-            f"The maximum untrimmed interval width is {100 * rule_values['max_ci_width']:g}%."
+            "The maximum untrimmed interval width in percentage points is "
+            f"{100 * rule_values['max_ci_width']:g}."
         ),
         disclosure_note,
     ]

@@ -52,6 +52,7 @@ Follow the example links for commands you can run from the repository root.
 | Check the bundle from Try it (all formats by default) | `uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter` | [Check the bundle](deliverables/runbook.md#3-verify-before-circulating) |
 | Rebuild the report from the public Washington survey | `demo` | [Rebuild the case study](docs/details.md#run-the-public-case-study) |
 | Rebuild the Washington report from cached files | `demo` with `--offline --output output/demo-rerun` | [Use cached files](docs/details.md#rebuild-the-washington-report-from-cached-files) |
+| Estimate the share without health insurance by age | `run` with NHANES interview weights | [NHANES case study](docs/case-nhanes-insurance.md) |
 
 ## Input
 
