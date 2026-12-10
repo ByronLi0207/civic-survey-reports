@@ -2,6 +2,8 @@
 
 Start with the [synthetic example](../README.md#try-it) or use the [analyst runbook](../deliverables/runbook.md) for your own survey.
 
+See the runbook to [use approved final weights](../deliverables/runbook.md#use-approved-final-weights) or [check a report bundle](../deliverables/runbook.md#3-verify-before-circulating). The [NHANES example](case-nhanes-insurance.md#prepare-the-nhanes-inputs) shows how to estimate the share without health insurance by age.
+
 ## Hide rates that can be worked out from other cells
 
 Start with the [single-outcome example](../README.md#try-it). Run this
@@ -173,9 +175,13 @@ The margins CSV uses `factor,level,target` with a positive target for each level
 
 Use UTF-8 CSVs. Write decimal fractions with a point and quote numbers that contain thousands commas. Named extra columns are allowed. Leave missing outcomes blank and fill in design and required category fields. Match category labels exactly across files, including spaces. If labels differ only in surrounding spaces, use one spelling for the same group or give distinct groups distinct names.
 
+Code each outcome as `0`, `1` or blank. Recode rating scales, refusals and don't-know answers before running the tool. Record how these choices affect the denominator.
+
 The settings file names the report, lists the groups to tabulate and sets the screening policy. See [examples/report.json](../examples/report.json) for the full settings.
 
 ## Read the report files
+
+The first line of output counts the cells that passed screening. Open the workbook to review the estimates and the status for each cell.
 
 | File | Contents |
 | --- | --- |
@@ -207,6 +213,7 @@ See output/service-area-tables/manifest.json for the file list.
 
 - Raking uses iterative proportional fitting to match categorical population totals. The workbook shows the starting, target and achieved totals for each level and summarizes weight adjustments. The supplied-final-weights option keeps approved weights as given.
 - Taylor linearization estimates sampling variance for a stratified, clustered design and accounts for calibration when raking. Each subgroup calculation retains the full design. The 95% t-Wald intervals describe individual estimates. Formal subgroup comparisons need a separate contrast.
+- Use the confidence intervals only for probability samples. Weights and design columns alone cannot establish sampling error for an open-link or other volunteer survey. [AAPOR disclosure standards](https://aapor.org/standards-and-ethics/disclosure-standards/)
 - Screening withholds imprecise or unavailable estimates. Set `"disclosure": "complementary"` to check whether displayed weighted rates and bases reveal withheld rates through exact linear combinations. The confidential export also omits support counts and detailed reasons. Review linked releases, other available information and nonlinear inference before sharing. [Runbook disclosure guidance](../deliverables/runbook.md#precision-and-disclosure)
 - The variance calculation assumes first-stage sampling with replacement and treats control totals as fixed. Use a design method that supports finite population corrections, replicate weights or other outcome types when needed. [R survey](https://cran.r-project.org/package=survey)
 - Weighting adjusts the sample composition on the supplied margins. Assess coverage and nonresponse bias separately.
@@ -243,12 +250,26 @@ The first run downloads about 54 MB from CDC and the U.S. Census Bureau and writ
 uv run --locked --python 3.13 civic-survey demo
 ```
 
+```text
+Precision screening kept 55 of 60 cells.
+Open output/demo/crosstabs.xlsx to review the estimates.
+Public sharing requires a separate disclosure review.
+See output/demo/manifest.json for the file list.
+```
+
 ### Rebuild the Washington report from cached files
 
 Run the [public case study](#run-the-public-case-study) first to cache both source files and install the dependencies. Then run offline from the same repository root with a fresh output directory.
 
 ```bash
 uv run --offline --locked --python 3.13 civic-survey demo --offline --output output/demo-rerun
+```
+
+```text
+Precision screening kept 55 of 60 cells.
+Open output/demo-rerun/crosstabs.xlsx to review the estimates.
+Public sharing requires a separate disclosure review.
+See output/demo-rerun/manifest.json for the file list.
 ```
 
 The workflow runs on CPU and needs no account or API key. It validates both input hashes and streams the BRFSS archive without unpacking the national file. The raw survey inputs are retrieved from the agencies. See attribution, reuse guidance and the field map in [Data sources](data-sources.md).

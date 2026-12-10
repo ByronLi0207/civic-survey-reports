@@ -33,49 +33,33 @@ See output/quarter/manifest.json for the file list.
 
 The example data are simulated. Use a new output directory for each run.
 
-The first line counts the cells that passed the precision checks. The workbook
-shows weighted estimates and intervals for those cells and a screening status for
-each cell. The manifest lists the files in the report.
+See the [report file guide](docs/details.md#read-the-report-files).
 
 ## More commands
 
-Run these commands from the repository root. Follow the example links for setup.
+Use uv from the root of the clone in [Try it](#try-it). Run that example before
+checking its bundle. Commands ending in `--help` list options.
 
-| Task | Command | Example |
-| --- | --- | --- |
-| Hide rates that can be worked out from other cells | `uv run --locked --python 3.13 civic-survey run --input examples/quarter.csv --margins examples/margins.csv --config examples/report-complementary.json --output output/quarter-complementary` | [Hide related rates](docs/details.md#hide-rates-that-can-be-worked-out-from-other-cells) |
-| Prepare a confidential export | `uv run --locked --python 3.13 civic-survey run --input examples/quarter.csv --margins examples/margins.csv --config examples/report-confidential.json --output output/quarter-confidential` | [Confidential export](docs/details.md#prepare-a-confidential-export) |
-| Save private diagnostics | `uv run --locked --python 3.13 civic-survey run --input examples/quarter.csv --margins examples/margins.csv --config examples/report-confidential.json --output output/quarter-confidential-debug --analyst-diagnostics output/private/quarter-diagnostics.json` | [Private diagnostics](docs/details.md#save-private-diagnostics) |
-| Report several outcomes from one survey wave | `uv run --locked --python 3.13 civic-survey run-wave --input examples/wave.csv --margins examples/wave-margins.csv --config examples/wave.json --output output/wave` | [Several outcomes](docs/details.md#report-several-outcomes-in-one-wave) |
-| Compare estimates from two survey waves | `uv run --locked --python 3.13 civic-survey compare-waves --earlier output/boarding/report-10 --later output/boarding/report-11 --confirm-comparable --output output/boarding/comparison.csv` | [Prepare the waves](docs/details.md#compare-two-survey-waves) |
-| Put a five-column monthly summary first in Excel | `uv run --locked --python 3.13 civic-survey compare-waves --earlier output/boarding/report-10 --later output/boarding/report-11 --confirm-comparable --monthly-summary --output output/boarding/comparison.xlsx` | [Monthly workbook](docs/details.md#make-a-monthly-comparison-workbook) |
-| Choose which files to write | `uv run --locked --python 3.13 civic-survey run --input examples/service-area-tables.csv --config examples/report-tables.json --formats xlsx,csv --output output/service-area-tables` | [Output formats](docs/details.md#choose-output-formats) |
-| Use approved final weights | `uv run --locked --python 3.13 civic-survey run --input examples/quarter.csv --config examples/report-supplied.json --output output/quarter-supplied` | [Final weights](deliverables/runbook.md#use-approved-final-weights) |
-| Check the bundle from Try it (all formats by default) | `uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter` | [Check the bundle](deliverables/runbook.md#3-verify-before-circulating) |
-| Rebuild the report from the public Washington survey | `uv run --locked --python 3.13 civic-survey demo` | [Rebuild the case study](docs/details.md#run-the-public-case-study) |
-| Rebuild the Washington report from cached files | `uv run --offline --locked --python 3.13 civic-survey demo --offline --output output/demo-rerun` | [Use cached files](docs/details.md#rebuild-the-washington-report-from-cached-files) |
-| Estimate the share without health insurance by age | `uv run --locked --python 3.13 civic-survey run --input output/nhanes-insurance/nhanes-insurance.csv --config output/nhanes-insurance/nhanes-insurance.json --output output/nhanes-insurance/report` | [Prepare the NHANES inputs](docs/case-nhanes-insurance.md#prepare-the-nhanes-inputs) |
+| Task | Command |
+| --- | --- |
+| [Report several outcomes](docs/details.md#report-several-outcomes-in-one-wave) | `uv run --locked --python 3.13 civic-survey run-wave --help` |
+| [Check the example bundle](deliverables/runbook.md#3-verify-before-circulating) | `uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter` |
+| [Compare two waves](docs/details.md#compare-two-survey-waves) | `uv run --locked --python 3.13 civic-survey compare-waves --help` |
+| [Rebuild the Washington report](docs/details.md#run-the-public-case-study) | `uv run --locked --python 3.13 civic-survey demo` |
+| [Estimate uninsured rates by age](docs/case-nhanes-insurance.md#prepare-the-nhanes-inputs) | `uv run --locked --python 3.13 civic-survey run --help` |
+
+The [usage guide](docs/details.md) links to full commands and their output.
 
 ## Input
 
-- The respondent CSV has one row per person and includes the design and report columns.
-- The margins CSV uses `factor,level,target` with positive targets and equal totals across factors.
-- Use UTF-8, quote numbers with thousands commas and keep category labels consistent.
-- Use a JSON settings file to name the report, list the groups and choose screening.
-
-See the [input examples](docs/details.md#prepare-the-input-files) and the
-[list of report files](docs/details.md#read-the-report-files).
+See the [input examples](docs/details.md#prepare-the-input-files) for respondent
+data, weighting targets and report settings.
 
 ## Limits
 
-- Outcomes must be coded `0`, `1` or blank. Recode rating scales, refusals and don't-know answers before running the tool and document how they affect the denominator.
-- Use the confidence intervals only for probability samples. Adding weights and design columns to an open-link or other volunteer survey cannot establish its sampling error. [AAPOR disclosure standards](https://aapor.org/standards-and-ethics/disclosure-standards/)
-- PDF export checks display labels against the bundled fonts. An unsupported character stops the run with exit code `2` before any report files are written. [PDF font limits](deliverables/runbook.md#1-prepare-the-survey-files)
-- Variance assumes the first-stage sample was drawn with replacement, with no finite population correction or replicate weights.
-- Weighting corrects the sample's composition on the chosen margins only. Coverage and nonresponse bias need separate thought.
-- Intervals are for single estimates. Comparing two groups needs a separate test.
-
-The [analyst runbook](deliverables/runbook.md) covers quarterly runs and disclosure settings.
+Use confidence intervals only for probability samples. See the [statistical
+limits](docs/details.md#understand-the-estimates) and the [analyst runbook](deliverables/runbook.md)
+for quarterly runs, disclosure and PDF font limits.
 
 ## Tests
 

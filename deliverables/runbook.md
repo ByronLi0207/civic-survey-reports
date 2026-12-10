@@ -16,7 +16,7 @@ For `run-wave`, list the binary outcome columns in `outcomes`. See the [bundled 
 
 Use unique keys in the report JSON, including nested objects. Displayed crosstab table, category and calibration labels can contain up to 240 characters. The limit covers joined labels in crossed tables. The board accepts titles, populations and reporting periods up to 160 characters and notes up to 325. Shorten a field if its measured wrapping exceeds the available space.
 
-The embedded PDF fonts cover Latin, Greek and Cyrillic characters in their glyph sets, including Polish accents. When PDF is selected and a label has an unsupported character, the command names the report field and Unicode code point and exits before writing the report. Replace the display text for PDF or use `--formats xlsx,csv` to keep the original labels in the tables. [Font provenance and license](../src/surveykit/fonts/)
+The embedded PDF fonts cover Latin, Greek and Cyrillic characters in their glyph sets, including Polish accents. When PDF is selected and a label has an unsupported character, the command names the report field and Unicode code point and exits with code `2` before writing the report. Replace the display text for PDF or use `--formats xlsx,csv` to keep the original labels in the tables. [Font provenance and license](../src/surveykit/fonts/)
 For XLSX, replace any invalid control character at the input location named in the error with a space or a regular line break.
 
 In `domains`, a name creates a one-way table and an array of names creates a crossed table. For example, `["age_group", "sex", ["age_group", "sex"]]` requests both single-factor panels and their cross. Without the setting, the report creates a single-factor panel for each control. The population and source labels appear in the reports. Use concise display labels and keep source notes helpful to the board.
@@ -45,6 +45,13 @@ uv run --locked --python 3.13 civic-survey run \
   --output output/quarter-supplied
 ```
 
+```text
+Precision screening kept 5 of 5 cells.
+Open output/quarter-supplied/crosstabs.xlsx to review the estimates.
+Public sharing requires a separate disclosure review.
+See output/quarter-supplied/manifest.json for the file list.
+```
+
 The report treats these as fixed weights and uses stratified cluster Taylor variance without a calibration residual adjustment. Use a design-specific procedure if inference must account for the original calibration.
 
 ## 3. Verify before circulating
@@ -60,6 +67,10 @@ The verifier checks the files listed in `manifest.json`, including bundles made 
 
 ```bash
 uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter
+```
+
+```text
+Verified bundle quarter: six artifacts, 11 cells, one-page board summary.
 ```
 
 ## Troubleshooting
