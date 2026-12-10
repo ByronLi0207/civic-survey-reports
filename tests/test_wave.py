@@ -31,11 +31,15 @@ def spreadsheet_copy(path, text):
     return path
 
 
-def test_wave_calibrates_all_records_and_checks_each_outcome_with_its_own_valid_base(tmp_path):
+def test_wave_calibrates_all_records_and_checks_each_outcome_with_its_own_valid_base(tmp_path, capsys):
     respondents = spreadsheet_copy(tmp_path / "respondents.csv", (EXAMPLES / "wave.csv").read_text())
     margins = spreadsheet_copy(tmp_path / "margins.csv", (EXAMPLES / "wave-margins.csv").read_text())
     bundle = tmp_path / "wave"
     assert main(wave_args(bundle, respondents=respondents, margins=margins)) == 0
+    output = capsys.readouterr().out.splitlines()
+    assert output[0] == "Precision screening kept 6 of 6 cells across 2 outcomes."
+    assert output[1] == f"Open {bundle / 'crosstabs.xlsx'} to review the estimates."
+    assert "The board brief covers only the first outcome, 'Service satisfaction'." in output
     with respondents.open(encoding="utf-8-sig", newline="") as stream:
         records = [{key.casefold(): value for key, value in row.items()} for row in csv.DictReader(stream)]
     district = [row["district"] for row in records]

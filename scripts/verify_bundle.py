@@ -14,9 +14,7 @@ from xml.etree.ElementTree import Element, TreeBuilder
 
 from openpyxl import load_workbook
 from pypdf import PdfReader
-from PIL import Image, ImageChops, ImageStat
 
-from build_preview import render_board
 from surveykit.cli import spreadsheet_text
 from surveykit.statistics import OVERALL_CELL_ID, OVERALL_TABLE_ID, cell_identity, table_identity
 
@@ -621,72 +619,20 @@ def verify_html_content(
     _verify_html(bundle / "crosstabs.html", f"Survey crosstabs - {title}", "board-summary.html", crosstabs, tables)
 
 
-def verify_bundle_directory(bundle: Path, filenames: set[str], *, confidential: bool) -> None:
+def verify_bundle_directory(bundle: Path, filenames: set[str]) -> None:
     required = filenames | {"manifest.json"}
-    permitted = required if confidential else required | {"board-preview.png"}
     entries = {entry.name: entry for entry in bundle.iterdir()}
-    if not required <= entries.keys() or entries.keys() - permitted:
+    if entries.keys() != required:
         raise ValueError("Bundle directory contains missing or unlisted files")
     if any(entry.is_symlink() or not entry.is_file() for entry in entries.values()):
         raise ValueError("Bundle directory members must be regular files, without symlinks")
 
 
-def verify_preview(board: Path, preview: Path) -> None:
-    with Image.open(preview) as image:
-        if image.info.get("Board PDF SHA-256") != hashlib.sha256(board.read_bytes()).hexdigest():
-            raise ValueError("The preview was generated from a different board PDF")
-        expected = render_board(board)
-        if image.size != expected.size:
-            raise ValueError("The preview dimensions differ from the board PDF")
-        delta = ImageChops.difference(image.convert("RGB"), expected)
-        # PDFium can rasterize the same fonts slightly differently across platforms.
-        if sum(ImageStat.Stat(delta).mean) / 3 > 1.25:
-            raise ValueError("The preview pixels differ from the board PDF")
-
-
-def verify_handoff(path: Path, rows: list[dict]) -> None:
-    handoff = PdfReader(path)
-    if len(handoff.pages) != 2:
-        raise ValueError("Executive handoff is not two pages")
-    overall = rows[0]
-    if overall["status"] != "publishable":
-        raise ValueError("Executive handoff requires a publishable overall row")
-    withheld = sum(row["status"] != "publishable" for row in rows)
-    text = compact(handoff.pages[0].extract_text())
-    expected = compact(
-        f"{float(overall['estimate']):.1%} Fair or poor health "
-        f"{float(overall['lower']):.1%} to {float(overall['upper']):.1%} at 95% "
-        f"{int(overall['n']):,} Valid health responses {withheld}/{len(rows)} Table cells withheld"
-    )
-    if expected not in text:
-        raise ValueError("Executive handoff and CSV headline or cell counts differ")
-
-
-def verify_evidence(path: Path, manifest: dict, manifest_bytes: bytes) -> None:
-    from surveykit.release_evidence import validate_results
-
-    evidence = json.loads(path.read_text(encoding="utf-8"))
-    if evidence.get("release_manifest_sha256") != hashlib.sha256(manifest_bytes).hexdigest():
-        raise ValueError("Validation evidence does not bind to this release manifest")
-    code_revision = evidence.get("code_revision")
-    if not isinstance(code_revision, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", code_revision):
-        raise ValueError("Validation evidence lacks a valid code revision")
-    sources = manifest.get("inputs", {}).get("sources")
-    if not sources or evidence.get("sources") != sources:
-        raise ValueError("Validation evidence and release manifest have different source hashes or provenance")
-    if evidence.get("software", {}).get("civic_survey_reports") != manifest.get("software", {}).get("version"):
-        raise ValueError("Validation evidence and release manifest have different software versions")
-    validate_results(evidence, manifest, repo_root=Path(__file__).resolve().parents[1])
-
-
-def verify(
-    bundle: Path, *, preview: Path | None = None, handoff: Path | None = None, evidence: Path | None = None,
-) -> None:
+def verify(bundle: Path) -> None:
     manifest_path = bundle / "manifest.json"
     if bundle.is_symlink() or manifest_path.is_symlink() or not manifest_path.is_file():
         raise ValueError("Bundle directory and manifest must be present, without symlinks")
-    manifest_bytes = manifest_path.read_bytes()
-    manifest = json.loads(manifest_bytes)
+    manifest = json.loads(manifest_path.read_bytes())
     if manifest["format_version"] not in (1, 2, 3, 4, 5):
         raise ValueError("Unsupported manifest format version")
     verify_release_profile(manifest)
@@ -695,7 +641,7 @@ def verify(
     expected = EXPECTED_ARTIFACTS | HTML_ARTIFACTS if manifest["format_version"] >= 4 else EXPECTED_ARTIFACTS
     if len(artifacts) != len(filenames) or filenames != expected:
         raise ValueError("Incomplete artifact list")
-    verify_bundle_directory(bundle, filenames, confidential=_confidential(manifest))
+    verify_bundle_directory(bundle, filenames)
     for item in artifacts:
         content = (bundle / item["file"]).read_bytes()
         if len(content) != item["bytes"] or hashlib.sha256(content).hexdigest() != item["sha256"]:
@@ -705,12 +651,6 @@ def verify(
     verify_pdf_content(bundle, rows, display_labels, manifest)
     if manifest["format_version"] >= 4:
         verify_html_content(bundle, rows, display_labels, manifest)
-    if preview is not None:
-        verify_preview(bundle / "board-summary.pdf", preview)
-    if handoff is not None:
-        verify_handoff(handoff, rows)
-    if evidence is not None:
-        verify_evidence(evidence, manifest, manifest_bytes)
     artifact_count = "four" if len(artifacts) == 4 else "six"
     print(f"Verified bundle {bundle.name}: {artifact_count} artifacts, {len(rows)} cells, one-page board summary.")
 
@@ -718,11 +658,6 @@ def verify(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundles", type=Path, nargs="+")
-    parser.add_argument("--preview", type=Path, help="check the PNG preview against the board PDF")
-    parser.add_argument("--handoff", type=Path, help="check the executive handoff against the estimates")
-    parser.add_argument("--evidence", type=Path, help="check R and CDC evidence binding to the release manifest")
     args = parser.parse_args()
-    if len(args.bundles) != 1 and (args.preview or args.handoff or args.evidence):
-        parser.error("preview, handoff and evidence checks require a single bundle")
     for directory in args.bundles:
-        verify(directory, preview=args.preview, handoff=args.handoff, evidence=args.evidence)
+        verify(directory)

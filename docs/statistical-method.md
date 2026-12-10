@@ -110,9 +110,10 @@ Rscript --vanilla tests/fixtures/regenerate-r-survey.R
 ```
 
 With the official Washington inputs already cached, the optional full-run
-reference checks the 2024 analysis against R survey without network access.
-The [Washington CI job](../.github/workflows/ci.yml) shows the pinned Ubuntu
-reference environment and the commands that write release evidence.
+reference checks the 2024 analysis against R survey and the published CDC
+estimate without network access. The
+[Washington CI job](../.github/workflows/ci.yml) shows the pinned Ubuntu
+reference environment.
 
 ```sh
 uv run --offline --locked --python 3.13 python tests/reference/check_washington.py --cache .survey-cache
@@ -121,4 +122,5 @@ uv run --offline --locked --python 3.13 python tests/reference/check_washington.
 The release check compares all 60 Washington cells on valid sample size
 and design degrees of freedom. It requires relative weight differences
 and absolute prevalence and standard-error differences below 1e-9.
-Prevalence and standard errors are on the 0-to-1 scale. [Recorded results](../deliverables/washington-validation.json)
+Prevalence and standard errors are on the 0-to-1 scale. The command prints the
+R comparison and the CDC benchmark in a table.

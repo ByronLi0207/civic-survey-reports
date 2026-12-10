@@ -199,22 +199,27 @@ def _validate_glyphs(rows: list[dict], metadata: Mapping) -> None:
     regular_glyphs = {point for point, index in normal.face.charToGlyph.items() if index}
     bold_glyphs = {point for point, index in bold.face.charToGlyph.items() if index}
     supported = regular_glyphs & bold_glyphs
-    strings = [
-        _title(metadata),
-        _scope(metadata),
-        str(metadata.get("board_note") or ""),
-        *(metadata.get("outcomes") or ()),
-        *(text for _, text in _method_notes(metadata)),
-        *(str(label) for row in rows for label in (row["table"], row["domain"], _reason(row))),
-        *(str(label) for row in _calibration(metadata) for label in row[:2]),
+    fields = [
+        ("report title", _title(metadata)),
+        ("population label", str(metadata.get("population") or "")),
+        ("reporting period", str(metadata.get("period") or "")),
+        ("board note", str(metadata.get("board_note") or "")),
+        *(("outcome name", name) for name in (metadata.get("outcomes") or ())),
+        *((label.lower(), text) for label, text in _method_notes(metadata)),
+        *(("table label", str(row["table"])) for row in rows),
+        *(("category label", str(row["domain"])) for row in rows),
+        *(("cell note", _reason(row)) for row in rows),
+        *(("calibration label", label) for row in _calibration(metadata) for label in row[:2]),
     ]
-    missing = sorted({ord(char) for text in strings for char in text if char not in "\r\n\t"} - supported)
-    if missing:
-        codes = ", ".join(f"U+{point:04X}" for point in missing[:8])
-        raise ValueError(
-            f"Report text contains unsupported PDF glyphs ({codes}). "
-            "Use labels covered by the bundled DejaVu LGC Sans font."
-        )
+    for field, text in fields:
+        missing = sorted({ord(char) for char in text if char not in "\r\n\t"} - supported)
+        if missing:
+            codes = ", ".join(f"U+{point:04X}" for point in missing[:8])
+            raise ValueError(
+                "No report files were written. "
+                f"The PDF font cannot display characters in the {field} ({codes}). "
+                f"Replace those characters in the {field} and rerun."
+            )
 
 
 def _weighting_method(metadata: Mapping) -> str:

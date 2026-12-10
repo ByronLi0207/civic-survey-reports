@@ -68,7 +68,10 @@ def test_confidential_release_redacts_support_across_files(tmp_path, capsys):
     analyst_file = tmp_path / "analyst" / "diagnostics.json"
     assert _run(tmp_path, settings, diagnostics=analyst_file) == 0
     out = capsys.readouterr().out
+    assert out.splitlines()[0] == "Confidential screening kept 1 of 3 cells."
+    assert "Public sharing requires a separate disclosure review." in out
     assert "96 respondents" not in out and "Calibration residual" not in out
+    assert str(analyst_file) not in out
 
     public = tmp_path / "release"
     manifest = json.loads((public / "manifest.json").read_text())

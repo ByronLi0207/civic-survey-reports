@@ -1,10 +1,8 @@
 # civic-survey-reports
 
-Weights a survey to known population totals and reports weighted percentages and confidence intervals for the full sample and each subgroup. It withholds unreliable estimates and gives the reason in standard reports.
+For municipal and public health survey analysts who need to answer a yes/no question about a population or its subgroups. Use a survey with a known sampling design to calculate weighted percentages and confidence intervals and see which estimates are too imprecise to report.
 
 Use `run` for one yes/no outcome, such as fair or poor self-rated health. Use `run-wave` for several outcomes from the same survey wave.
-
-![Crosstabs page for the bundled example: for each group, the valid responses, the weighted estimate, its margin of error and confidence interval, and whether the cell is published.](docs/crosstabs-example.png)
 
 ## Try it
 
@@ -19,10 +17,30 @@ uv run --locked --python 3.13 civic-survey run \
 ```
 
 ```text
-Processed 96 respondents. Released 6/11 cells. Calibration residual 3.52e-10.
+Precision screening kept 6 of 11 cells.
+Open output/quarter/crosstabs.xlsx to review the estimates.
+Public sharing requires a separate disclosure review.
+See output/quarter/manifest.json for the file list.
 ```
 
-The command also lists the files it writes. The example data are simulated. Choose a new output directory on each run.
+The example data are simulated. Use a new output directory for each run.
+
+Use `precision` for internal review. The overall rate and the main service area's rate and weighted bases together reveal the withheld small area's rate (32.50%). With the same inputs, `--config examples/report-complementary.json --output output/quarter-complementary` also withholds the main area's rate and keeps 5 of 11 cells.
+
+To prepare a confidential export, use complementary suppression and an approved list of groups. This example leaves out counts, weighted bases and detailed reasons. Have the release owner review any bundle against prior releases and other available information before sharing it. [Disclosure guidance](deliverables/runbook.md#precision-and-disclosure)
+
+```sh
+uv run --locked --python 3.13 civic-survey run \
+  --input examples/quarter.csv --margins examples/margins.csv \
+  --config examples/report-confidential.json --output output/quarter-confidential
+```
+
+```text
+Confidential screening kept 1 of 3 cells.
+Open output/quarter-confidential/crosstabs.xlsx to review the estimates.
+Public sharing requires a separate disclosure review.
+See output/quarter-confidential/manifest.json for the file list.
+```
 
 ## Report several outcomes in one wave
 
@@ -33,14 +51,11 @@ uv run --locked --python 3.13 civic-survey run-wave \
 ```
 
 ```text
-Processed 32 respondents. Released 6/6 cells across 2 outcomes. Calibration residual 1.30e-16.
-  output/wave/board-summary.html
-  output/wave/board-summary.pdf
-  output/wave/crosstabs.html
-  output/wave/crosstabs.pdf
-  output/wave/crosstabs.xlsx
-  output/wave/estimates.csv
-  output/wave/manifest.json
+Precision screening kept 6 of 6 cells across 2 outcomes.
+Open output/wave/crosstabs.xlsx to review the estimates.
+Public sharing requires a separate disclosure review.
+The board brief covers only the first outcome, 'Service satisfaction'.
+See output/wave/manifest.json for the file list.
 ```
 
 List the binary columns in `outcomes` in the settings file. Calibration uses the whole sample once. Each estimate uses the nonblank responses for its outcome. The crosstabs, workbook and CSV include every outcome. The board brief uses the first outcome.
@@ -57,26 +72,18 @@ S1,P2,83,18-39,Female,,Main service area
 S1,P2,86,40+,Male,1,Main service area
 ```
 
-The margins CSV lists a positive target for each level of each weighting factor. Every factor must add up to the same population total.
-
-```csv
-factor,level,target
-age_group,18-39,4000
-age_group,40+,6000
-sex,Female,5200
-sex,Male,4800
-```
+The margins CSV uses `factor,level,target` with a positive target for each level of each weighting factor. Every factor must add up to the same population total. [Example margins](examples/margins.csv)
 
 Use UTF-8 CSVs and quote numbers containing thousands commas. Named extra columns are allowed. Leave missing outcomes blank and fill in design and required category fields. Keep category labels consistent across files.
 
-The settings file names the report, lists the groups to tabulate and sets the release policy. These CSVs work with [examples/report.json](examples/report.json). Their sample is too small to release estimates.
+The settings file names the report, lists the groups to tabulate and sets the screening policy. See [examples/report.json](examples/report.json) for the full settings.
 
 ## Output
 
 | File | Contents |
 | --- | --- |
-| `crosstabs.html`, `crosstabs.pdf`, `crosstabs.xlsx` | released estimates and intervals, with a status for each cell. The standard workbook also shows calibration results when raking. |
-| `estimates.csv` | published values and release statuses, one row per cell |
+| `crosstabs.html`, `crosstabs.pdf`, `crosstabs.xlsx` | estimates and intervals that passed screening, with a status for each cell. The standard workbook also shows calibration results when raking. |
+| `estimates.csv` | report values and screening statuses, one row per cell |
 | `board-summary.html`, `board-summary.pdf` | a one-page summary with the headline estimate and a selected breakdown when available |
 | `manifest.json` | report settings and checksums of the output files. Standard bundles also record input checksums. |
 
@@ -90,19 +97,24 @@ The estimator and its numerical checks against the R `survey` package are descri
 
 ## A real example
 
-`deliverables/demo/` holds the report for the 2024 Washington state sample of the CDC Behavioral Risk Factor Surveillance System. After weighting to Census population estimates, 16.1% of adults reported fair or poor health (95% interval 15.6% to 16.6%, from 25,743 valid responses). See [how to rebuild the demo](docs/details.md#run-the-public-case-study) from the public files.
+See the [board brief PDF](deliverables/demo/board-summary.pdf), [Excel crosstabs](deliverables/demo/crosstabs.xlsx) or [HTML crosstabs](deliverables/demo/crosstabs.html) for the 2024 Washington survey.
+
+Among the same 25,743 valid responses, the estimate for fair or poor health was 16.06% after calibration to Census age and sex totals and 17.23% with CDC's published final weights. The difference was 1.17 percentage points. [Case study and rebuild instructions](docs/details.md#washington-case-study)
+
+![Washington crosstabs showing response counts, estimates, confidence intervals and cell statuses.](docs/crosstabs-example.png)
+
+The survey source is CDC's 2024 Behavioral Risk Factor Surveillance System (BRFSS). The controls come from the U.S. Census Bureau's Vintage 2024 population estimates. CDC asks for attribution to BRFSS and describes federal data as generally public domain. Census provides attribution guidance for its public statistics. [CDC release](https://www.cdc.gov/brfss/annual_data/annual_2024.html) · [Census release](https://www.census.gov/newsroom/press-kits/2025/2024-population-estimates-characteristics.html) · [Reuse terms](docs/data-sources.md#retrieval-and-reuse)
 
 ## Limits
 
-- Outcomes must be binary.
+- Outcomes must be coded `0`, `1` or blank. Recode rating scales, refusals and don't-know answers before running the tool and document how they affect the denominator.
+- Use the confidence intervals only for probability samples. Adding weights and design columns to an open-link or other volunteer survey cannot establish its sampling error. [AAPOR disclosure standards](https://aapor.org/standards-and-ethics/disclosure-standards/)
+- Both commands write PDFs as part of the report. Use display labels supported by the bundled fonts. An unsupported character stops the run with exit code `2` before any report files are written. [PDF font limits](deliverables/runbook.md#1-prepare-the-survey-files)
 - Variance assumes the first-stage sample was drawn with replacement, with no finite population correction or replicate weights.
 - Weighting corrects the sample's composition on the chosen margins only. Coverage and nonresponse bias need separate thought.
 - Intervals are for single estimates. Comparing two groups needs a separate test.
 
-## More
-
-- [deliverables/runbook.md](deliverables/runbook.md): running it each survey wave, and the disclosure settings.
-- [docs/data-sources.md](docs/data-sources.md): the public data used in the Washington example.
+The [analyst runbook](deliverables/runbook.md) covers quarterly runs and disclosure settings.
 
 ## Tests
 

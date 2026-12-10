@@ -2,7 +2,6 @@ import csv
 import hashlib
 import json
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -51,9 +50,9 @@ def bundle(tmp_path):
     return _run_bundle(tmp_path, "quarter", chart_table="age_group")
 
 
-def _verify(bundle, *options):
+def _verify(bundle):
     return subprocess.run(
-        [sys.executable, str(VERIFY), str(bundle), *map(str, options)],
+        [sys.executable, str(VERIFY), str(bundle)],
         cwd=ROOT, text=True, capture_output=True, check=False,
     )
 
@@ -212,33 +211,6 @@ def test_verifier_accepts_distinct_board_labels_with_a_long_shared_prefix(tmp_pa
     assert result.returncode == 0, result.stderr
 
 
-def test_verifier_requires_evidence_bound_to_exact_manifest_bytes(tmp_path):
-    deliverables = ROOT / "deliverables"
-    bundle = shutil.copytree(deliverables / "demo", tmp_path / "demo")
-    evidence_path = deliverables / "washington-validation.json"
-    manifest_path = bundle / "manifest.json"
-    result = _verify(bundle, "--evidence", evidence_path)
-    assert result.returncode == 0, result.stderr
-
-    manifest_path.write_bytes(manifest_path.read_bytes() + b"\n")
-    result = _verify(bundle, "--evidence", evidence_path)
-    assert result.returncode != 0, result.stdout
-    assert "does not bind to this release manifest" in result.stderr
-
-
-@pytest.mark.parametrize("missing", ["r_reference", "cdc_benchmark"])
-def test_verifier_requires_both_benchmark_results(tmp_path, missing):
-    deliverables = ROOT / "deliverables"
-    evidence = json.loads((deliverables / "washington-validation.json").read_text(encoding="utf-8"))
-    del evidence[missing]
-    evidence_path = tmp_path / "incomplete-evidence.json"
-    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
-    result = _verify(deliverables / "demo", "--evidence", evidence_path)
-    assert result.returncode != 0, result.stdout
-    expected = "R survey reference results" if missing == "r_reference" else "CDC benchmark results"
-    assert f"{expected} are missing" in result.stderr
-
-
 def test_verifier_rejects_rehashed_confidential_workbook_with_support_count(tmp_path):
     bundle = _run_bundle(tmp_path, "private", release_profile="confidential", disclosure="complementary")
     result = _verify(bundle)
@@ -295,7 +267,7 @@ def test_verifier_rejects_rehashed_confidential_html_support_count(tmp_path, art
     assert "HTML" in result.stderr
 
 
-@pytest.mark.parametrize("kind", ["sidecar", "subdirectory", "preview", "symlink"])
+@pytest.mark.parametrize("kind", ["sidecar", "subdirectory", "symlink"])
 def test_verifier_rejects_unlisted_confidential_members(tmp_path, kind):
     bundle = _run_bundle(tmp_path, "private", release_profile="confidential", disclosure="complementary")
     if kind == "subdirectory":
@@ -308,16 +280,9 @@ def test_verifier_rejects_unlisted_confidential_members(tmp_path, kind):
             target.symlink_to(outside)
         except OSError:
             pytest.skip("Creating a symlink is unavailable in this environment")
-    elif kind == "preview":
-        shutil.copy(ROOT / "deliverables" / "demo" / "board-preview.png", bundle)
     else:
         (bundle / "diagnostics.json").write_text("{}", encoding="utf-8")
 
     result = _verify(bundle)
     assert result.returncode != 0, result.stdout
     assert "directory" in result.stderr.lower() or "symlink" in result.stderr.lower()
-
-
-def test_verifier_accepts_committed_demo_preview_sidecar():
-    result = _verify(ROOT / "deliverables" / "demo")
-    assert result.returncode == 0, result.stderr

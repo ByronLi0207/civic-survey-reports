@@ -43,4 +43,4 @@ CIVIC_SURVEY_PUBLIC_CACHE=.survey-cache uv run --offline --locked --python 3.13 
   tests/test_sources.py::test_real_brfss_matches_cdc_published_prevalence
 ```
 
-The manually dispatched Washington job also checks all 60 analysis cells with pinned R 4.3.3 and survey 4.2.1. The checked-in evidence was generated on local Ubuntu. Hosted runs add their CI identifiers. Evidence binds the results to the code revision, implementation tree and report manifest. It includes both input hashes, the CDC observation date and the aggregate reference fields retained for offline inspection. [Validation evidence](../deliverables/washington-validation.json) · [CDC reference rows](../tests/reference/washington-cdc-reference.json)
+The manually dispatched Washington job checks the pinned input hashes and compares all 60 analysis cells with R 4.3.3 and survey 4.2.1. It also compares the estimate using CDC's final weights with the published CDC result and prints both checks in a table. [Numeric check instructions](statistical-method.md#independent-reference) · [CDC reference rows](../tests/reference/washington-cdc-reference.json)

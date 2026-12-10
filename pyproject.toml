@@ -24,7 +24,6 @@ civic-survey = "surveykit.cli:main"
 [dependency-groups]
 dev = [
     "pypdf>=5,<7",
-    "pypdfium2>=4.30,<6",
     "pytest>=8,<10",
 ]
 

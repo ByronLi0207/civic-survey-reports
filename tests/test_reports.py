@@ -232,7 +232,7 @@ def test_embedded_pdf_fonts_preserve_utf8_labels_and_chart_intervals(tmp_path):
 
 
 def test_pdf_rejects_missing_glyph_before_writing_artifacts(tmp_path):
-    with pytest.raises(ValueError, match=r"unsupported PDF glyphs.*U\+1F680"):
+    with pytest.raises(ValueError, match=r"PDF font cannot display characters in the report title.*U\+1F680"):
         write_reports(estimates(), {"title": "Survey \U0001F680"}, tmp_path)
     assert list(tmp_path.iterdir()) == []
 

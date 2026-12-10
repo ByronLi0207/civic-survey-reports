@@ -1,56 +1,17 @@
 # Civic Survey Reports: details
 
-Methods, the Washington case study and how to rebuild it.
-
-## Methods and reproducibility
-
-The analysis uses iterative proportional fitting to calibrate weights and Taylor linearization to estimate sampling uncertainty for a stratified, clustered design. [Statistical method](statistical-method.md)
-
-The Washington release was checked against an independent R survey reference and the published CDC estimate with CDC's final weights. [Validation evidence](../deliverables/washington-validation.json) · [CDC benchmark](data-sources.md#published-cdc-benchmark)
-
-The confidence intervals describe sampling uncertainty for individual estimates. Coverage and nonresponse can still bias the results. [Methods and scope](#methods-and-scope)
-
-Cite the public data sources listed in [data-sources.md](data-sources.md).
-
-## Project overview
-
-Calibrate survey weights and produce design-based crosstabs for one or more binary questions from one survey wave. The one-page board brief covers the first outcome.
-
-[Board brief PDF](../deliverables/demo/board-summary.pdf) · [Analyst workbook XLSX](../deliverables/demo/crosstabs.xlsx) · [Board brief HTML](../deliverables/demo/board-summary.html)
-
-[![Washington board brief showing the overall estimate, sample size and four age-group confidence intervals](../deliverables/demo/board-preview.png)](../deliverables/demo/board-summary.pdf)
-
-## Quick start
-
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run from the repository root. The included synthetic survey runs without agency downloads and uses the checked-in dependency lock with Python 3.13.
-
-```bash
-uv run --locked --python 3.13 civic-survey run \
-  --input examples/quarter.csv --margins examples/margins.csv \
-  --config examples/report.json --output output/quarter
-```
-
-```text
-Processed 96 respondents. Released 6/11 cells. Calibration residual 3.52e-10.
-```
-
-Use a respondent CSV with stratum, PSU, positive starting weight and binary outcome, a population-control CSV with matching totals, and a report JSON with an explicit disclosure policy. Keep records with a missing outcome in the input. The [analyst runbook](../deliverables/runbook.md) specifies the formats and quarterly checks.
-
-The quick start writes a board brief in PDF and HTML, a crosstab report in PDF, HTML and XLSX, an estimates CSV, and a JSON manifest under `output/quarter/`.
-
-| Quick-start files |
-| --- |
-| `board-summary.pdf` and `board-summary.html` |
-| `crosstabs.pdf`, `crosstabs.html` and `crosstabs.xlsx` |
-| `estimates.csv` and `manifest.json` |
-
-The synthetic quick start uses precision screening. Published margins and overlapping cells can reveal a withheld estimate. Run the same inputs with `--config examples/report-complementary.json --output output/quarter-complementary` to release 5 of the same 11 cells. See the confidential export profile and separate approval step before releasing client data. [Disclosure and release profiles](../deliverables/runbook.md#precision-and-disclosure)
-
-Use a fresh output directory for another run, such as `--output output/quarter-next`. Analysts who already have approved final weights can use the [supplied-weights example](../examples/report-supplied.json). The [runbook](../deliverables/runbook.md#use-approved-final-weights) shows the command.
+Start with the [synthetic example](../README.md#try-it) or use the [analyst runbook](../deliverables/runbook.md) for your own survey.
 
 ## Washington case study
 
-An estimated 16.1% of Washington noninstitutionalized adults reported fair or poor health in the 2024 Behavioral Risk Factor Surveillance System (BRFSS) telephone survey after calibration to Census age and sex controls. The 95% confidence interval was 15.6%–16.6%. Of 25,800 design records, 25,743 had valid health responses. The other 57 records stayed in the design and calibration. Under precision screening, 5 of 60 table cells were withheld. The Census civilian controls can include adults in institutions. [Data sources and survey coverage](data-sources.md)
+The 2024 Behavioral Risk Factor Surveillance System (BRFSS) telephone survey covers noninstitutionalized Washington adults. Of 25,800 design records, 25,743 had valid health responses. The other 57 records stayed in the design and calibration. Precision screening withheld 5 of 60 table cells. The Census civilian controls can include adults in institutions. [Data sources and survey coverage](data-sources.md)
+
+| Weights applied to the same 25,743 responses | Fair or poor health |
+| --- | ---: |
+| Custom calibration to Census age and sex totals | 16.06% |
+| CDC published final weights | 17.23% |
+
+The estimates differ by 1.17 percentage points. The custom estimate has a 95% confidence interval of 15.6% to 16.6%. CDC uses additional calibration controls. [CDC benchmark and verification](data-sources.md#published-cdc-benchmark)
 
 The board chart uses the age-group estimates and intervals below.
 
@@ -61,17 +22,14 @@ The board chart uses the age-group estimates and intervals below.
 | 50–64 | 18.5% | 17.5%–19.5% |
 | 65+ | 18.4% | 17.5%–19.3% |
 
-In a weighting sensitivity check using the same 25,743 valid responses, the custom weights produced 16.06% and the published CDC final weights produced 17.23%, a difference of 1.17 percentage points. CDC's weighting specification uses additional calibration controls. [CDC benchmark and verification](data-sources.md#published-cdc-benchmark)
-
 | Sample deliverable | Use |
 | --- | --- |
 | [Board brief PDF](../deliverables/demo/board-summary.pdf) and [HTML](../deliverables/demo/board-summary.html) | Headline estimate, uncertainty and age-group results |
-| [Executive delivery brief PDF](../deliverables/executive-summary.pdf) and [HTML](../deliverables/executive-summary.html) | Delivery result, operating limits and release checks |
 | [Crosstab PDF](../deliverables/demo/crosstabs.pdf) and [HTML](../deliverables/demo/crosstabs.html) | Overall, age, sex, race and ethnicity breakdowns and crossed cells |
 | [Excel workbook](../deliverables/demo/crosstabs.xlsx) | Filterable numeric cells, release flags, calibration checks and methods |
 | [Aggregate CSV](../deliverables/demo/estimates.csv) and [run manifest](../deliverables/demo/manifest.json) | Analysis-ready release values, data provenance, input hashes and artifact hashes |
-| [R and CDC validation evidence](../deliverables/washington-validation.json) | Local Ubuntu release verification with R and survey versions, implementation and manifest hashes, and pinned source hashes |
-| [Analyst runbook](../deliverables/runbook.md) | Steps for refreshing reports and checking them before circulation |
+
+The [numeric checks](statistical-method.md#independent-reference) compare the sample with R survey and the published CDC result.
 
 ## Run the public case study
 

@@ -51,16 +51,11 @@ differences <- c(
   max_estimate_absolute_difference = max(abs(python$estimate - reference[, "estimate"])),
   max_se_absolute_difference = max(abs(python$standard_error - reference[, "se"]))
 )
-print(differences, digits = 12)
 tolerance <- 1e-9
 stopifnot(all(differences < tolerance))
-survey_version <- as.character(packageVersion("survey"))
-evidence <- data.frame(
-  r_version = as.character(getRversion()),
-  survey_version = survey_version,
+result <- data.frame(
   cell_count = nrow(python),
   tolerance = tolerance,
   as.list(differences)
 )
-write.csv(evidence, file.path(folder, "r-reference.csv"), row.names = FALSE)
-cat("R survey", survey_version, "matched", nrow(python), "Washington cells\n")
+write.csv(result, file.path(folder, "r-reference.csv"), row.names = FALSE)

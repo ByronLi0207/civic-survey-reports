@@ -7,8 +7,6 @@ from pathlib import Path
 
 import pytest
 from openpyxl import load_workbook
-from PIL import Image
-from PIL.PngImagePlugin import PngInfo
 from pypdf import PdfReader
 from reportlab.pdfgen.canvas import Canvas
 
@@ -53,6 +51,40 @@ def test_custom_input_emits_complete_linked_bundle(tmp_path):
     assert float(rows[0]["estimate"]) > 0
     held = [row for row in rows if row["status"] != "publishable"]
     assert held and all(not row["estimate"] and not row["margin_of_error"] for row in held)
+
+
+@pytest.mark.parametrize(
+    "settings, conclusion",
+    [
+        ("report.json", "Precision screening kept 6 of 11 cells."),
+        ("report-complementary.json", "Precision and disclosure screening kept 5 of 11 cells."),
+    ],
+)
+def test_run_explains_screening_and_separate_disclosure_review(tmp_path, capsys, settings, conclusion):
+    bundle = tmp_path / "quarter"
+    assert call_custom(bundle, config=EXAMPLES / settings) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        conclusion,
+        f"Open {bundle / 'crosstabs.xlsx'} to review the estimates.",
+        "Public sharing requires a separate disclosure review.",
+        f"See {bundle / 'manifest.json'} for the file list.",
+    ]
+
+
+def test_run_identifies_unsupported_title_and_leaves_no_partial_reports(tmp_path, capsys):
+    settings = json.loads((EXAMPLES / "report.json").read_text(encoding="utf-8"))
+    settings["title"] = "\u5e02\u6c11\u670d\u52d9\u8abf\u67e5"
+    config = tmp_path / "report.json"
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    bundle = tmp_path / "quarter"
+
+    assert call_custom(bundle, config=config) == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "No report files were written." in result.err
+    assert "The PDF font cannot display characters in the report title" in result.err
+    assert "Replace those characters in the report title and rerun." in result.err
+    assert list(tmp_path.iterdir()) == [config]
 
 
 def test_custom_input_accepts_spreadsheet_headers_and_named_extra_columns(tmp_path):
@@ -261,7 +293,7 @@ def test_supplied_approved_weights_are_preserved_and_require_no_controls(tmp_pat
     assert manifest["analysis"]["chart_table"] is None
     assert manifest["report"]["weights_source"] == "Approved survey weights"
     assert "controls" not in manifest["inputs"]
-    assert "Supplied final weights." in capsys.readouterr().out
+    assert capsys.readouterr().out.splitlines()[0] == "Precision screening kept 1 of 1 cell."
 
     with (EXAMPLES / "quarter.csv").open(newline="") as stream:
         valid = [row for row in csv.DictReader(stream) if row["outcome"] != ""]
@@ -288,10 +320,10 @@ def sync_artifact_hash(bundle, filename):
     path.write_text(json.dumps(manifest))
 
 
-def verify_bundle(bundle, *flags):
+def verify_bundle(bundle):
     script = EXAMPLES.parent / "scripts" / "verify_bundle.py"
     return subprocess.run(
-        [sys.executable, str(script), str(bundle), *map(str, flags)], capture_output=True, text=True, check=False,
+        [sys.executable, str(script), str(bundle)], capture_output=True, text=True, check=False,
     )
 
 
@@ -332,23 +364,3 @@ def test_verifier_detects_a_rehashed_board_with_the_wrong_headline(tmp_path):
     check = verify_bundle(bundle)
     assert check.returncode == 1
     assert "Board summary and CSV headline or subgroup counts differ" in check.stderr
-
-
-def test_verifier_detects_wrong_preview_pixels_even_with_the_right_pdf_hash(tmp_path):
-    bundle = tmp_path / "quarter"
-    assert call_custom(bundle) == 0
-    board = bundle / "board-summary.pdf"
-    preview = bundle / "board-preview.png"
-    builder = EXAMPLES.parent / "scripts" / "build_preview.py"
-    subprocess.run([sys.executable, str(builder), str(board), str(preview)], check=True)
-    check = verify_bundle(bundle, "--preview", preview)
-    assert check.returncode == 0, check.stderr
-
-    with Image.open(preview) as original:
-        size = original.size
-    metadata = PngInfo()
-    metadata.add_text("Board PDF SHA-256", hashlib.sha256(board.read_bytes()).hexdigest())
-    Image.new("RGB", size, "white").save(preview, pnginfo=metadata)
-    check = verify_bundle(bundle, "--preview", preview)
-    assert check.returncode == 1
-    assert "The preview pixels differ from the board PDF" in check.stderr

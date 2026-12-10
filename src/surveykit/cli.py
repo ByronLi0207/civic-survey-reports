@@ -613,7 +613,7 @@ def main(argv: list[str] | None = None) -> int:
     demo = commands.add_parser("demo", help="run the official-data Washington case study")
     demo.add_argument("--cache", type=Path, default=Path(".survey-cache"), help="public input cache")
     demo.add_argument("--offline", action="store_true", help="use complete cached source files")
-    demo.add_argument("--output", type=Path, default=Path("output/demo"))
+    demo.add_argument("--output", type=Path, default=Path("output/demo"), help="output directory that does not exist yet")
     for command, help_text in (
         ("run", "run a survey wave from local CSV files"),
         ("run-wave", "report multiple binary outcomes from one survey wave"),
@@ -622,7 +622,7 @@ def main(argv: list[str] | None = None) -> int:
         custom.add_argument("--input", required=True, type=Path, help="respondent CSV")
         custom.add_argument("--margins", type=Path, help="population control CSV (required for raking)")
         custom.add_argument("--config", required=True, type=Path, help="report settings JSON")
-        custom.add_argument("--output", required=True, type=Path, help="new report bundle directory")
+        custom.add_argument("--output", required=True, type=Path, help="output directory that does not exist yet")
         custom.add_argument("--analyst-diagnostics", type=Path, help="new private JSON file outside the public bundle")
     args = parser.parse_args(argv)
     try:
@@ -667,22 +667,23 @@ def main(argv: list[str] | None = None) -> int:
     except (csv.Error, OSError, RuntimeError, ValueError) as error:
         print(f"civic-survey: {error}", file=sys.stderr)
         return 2
-    published = manifest["cell_counts"].get("publishable", 0)
+    kept = manifest["cell_counts"].get("publishable", 0)
     total = sum(manifest["cell_counts"].values())
-    calibration = manifest["calibration"]
-    release = f"Released {published}/{total} cells"
-    if "outcomes" in manifest["analysis"]:
-        count = len(manifest["analysis"]["outcomes"])
-        release += f" across {count} {'outcome' if count == 1 else 'outcomes'}"
-    if manifest["analysis"]["release_profile"] == "confidential":
-        print(f"{release}. Confidential release profile.")
+    cells = "cell" if total == 1 else "cells"
+    analysis = manifest["analysis"]
+    outcomes = analysis.get("outcomes", [])
+    multi_outcome = len(outcomes) > 1
+    scope = f" across {len(outcomes)} outcomes" if multi_outcome else ""
+    if analysis["release_profile"] == "confidential":
+        screening = "Confidential screening"
+    elif analysis["disclosure"] == "complementary":
+        screening = "Precision and disclosure screening"
     else:
-        weight_summary = (
-            f"Calibration residual {calibration['max_relative_error']:.2e}."
-            if calibration is not None else "Supplied final weights."
-        )
-        print(f"Processed {len(frame):,} respondents. {release}. {weight_summary}")
-    for artifact in manifest["artifacts"]:
-        print(f"  {args.output / artifact['file']}")
-    print(f"  {args.output / 'manifest.json'}")
+        screening = "Precision screening"
+    print(f"{screening} kept {kept} of {total} {cells}{scope}.")
+    print(f"Open {args.output / 'crosstabs.xlsx'} to review the estimates.")
+    print("Public sharing requires a separate disclosure review.")
+    if multi_outcome:
+        print(f"The board brief covers only the first outcome, {outcomes[0]!r}.")
+    print(f"See {args.output / 'manifest.json'} for the file list.")
     return 0

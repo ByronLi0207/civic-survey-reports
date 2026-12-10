@@ -16,7 +16,7 @@ For `run-wave`, list the binary outcome columns in `outcomes`. See the [bundled 
 
 Use unique keys in the report JSON, including nested objects. Displayed crosstab table, category and calibration labels can contain up to 240 characters. The limit covers joined labels in crossed tables. The board accepts titles, populations and reporting periods up to 160 characters and notes up to 325. Shorten a field if its measured wrapping exceeds the available space.
 
-The embedded PDF fonts cover Latin, Greek and Cyrillic characters in their glyph sets, including Polish accents. An unsupported graphic character produces a message identifying its Unicode code point. Use a display label with supported glyphs for PDF output. [Font provenance and license](../src/surveykit/fonts/)
+The embedded PDF fonts cover Latin, Greek and Cyrillic characters in their glyph sets, including Polish accents. PDF is part of every export. If a label has an unsupported character, the command names the report field and Unicode code point and exits before writing the report. Replace the display text with supported characters and rerun. [Font provenance and license](../src/surveykit/fonts/)
 
 In `domains`, a name creates a one-way table and an array of names creates a crossed table. For example, `["age_group", "sex", ["age_group", "sex"]]` requests both single-factor panels and their cross. Without the setting, the report creates a single-factor panel for each control. The population and source labels appear in the reports. Use concise display labels and keep source notes helpful to the board.
 
@@ -32,17 +32,7 @@ Set `chart_table` to a requested column name or crossed array in the same factor
 
 ## 2. Produce a new bundle
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run from the repository root. Swap the example paths for the new wave and point the output to a directory that does not yet exist.
-
-```bash
-uv run --locked --python 3.13 civic-survey run \
-  --input examples/quarter.csv \
-  --margins examples/margins.csv \
-  --config examples/report.json \
-  --output output/quarter-one
-```
-
-A successful run writes `board-summary.pdf`, `board-summary.html`, `crosstabs.pdf`, `crosstabs.html`, `crosstabs.xlsx`, `estimates.csv`, and `manifest.json`. The standard manifest includes the software version, ordered reporting tables, selected chart, effective analysis settings and prepared input checksums. The workbook and CSV share stable IDs derived from the raw columns and category values. A fresh destination preserves each earlier wave.
+Follow the [README example](../README.md#try-it) from the repository root. Swap in the paths to the new wave's inputs and choose a directory that does not yet exist. The standard manifest lists the report files and records the software version, ordered reporting tables, selected chart, effective settings and input checksums. The workbook and CSV share stable IDs derived from the raw columns and category values.
 
 ### Use approved final weights
 
@@ -64,7 +54,7 @@ The report treats these as fixed weights and uses stratified cluster Taylor vari
 4. Read the board and crosstab PDFs at normal page size. Verify that the population, period and source wording are accurate, and archive the manifest with the approved outputs.
 
 ```bash
-uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter-one
+uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter
 ```
 
 ## Troubleshooting
@@ -84,26 +74,12 @@ The standard precision thresholds require valid n of at least 30, Kish effective
 
 Marginals and overlapping tables can disclose a withheld weighted rate by differencing under the precision policy. Set `"disclosure": "complementary"` to check whether released rates and denominators from this bundle determine a withheld weighted numerator through exact linear combinations. The tool follows report order and adds suppressions as needed. Place higher-priority tables earlier in `domains`. See [statistical disclosure guidance](https://www150.statcan.gc.ca/n1/pub/12-539-x/steps-etapes/4058325-eng.htm).
 
-The example below uses the same synthetic wave with a service-area split. The small-area estimate fails the precision rules. The complementary check also withholds the main-area estimate because the two released values would otherwise reveal the small-area estimate.
-
-```bash
-uv run --locked --python 3.13 civic-survey run \
-  --input examples/quarter.csv --margins examples/margins.csv \
-  --config examples/report-complementary.json --output output/quarter-complementary
-```
+The [README example](../README.md#try-it) shows what complementary suppression changes in the service-area split.
 
 ### Prepare a confidential export
 
 Set `"release_profile": "confidential"` and `"disclosure": "complementary"`. For each field used in `domains`, include an ordered list of approved category labels in `approved_levels`. The example approves the two service areas. The report follows the approved order and includes absent approved categories as withheld rows. An input value outside the approved list stops export, including when its outcome is missing.
 
-The public bundle omits cell counts used for estimation, weighted bases, effective sample sizes, design degrees of freedom, input fingerprints, calibration diagnostics and detailed suppression reasons. Public estimates that pass screening retain their uncertainty measures. Add `--analyst-diagnostics` with a new path outside the public bundle to preserve detailed aggregate diagnostics for the analyst. Use a directory with access limited to authorized analysts. The diagnostics file may contain suppressed estimates and should stay out of circulation and version control. The verifier rejects files and subdirectories outside the confidential manifest's file list.
-
-```bash
-mkdir -p output/private
-uv run --locked --python 3.13 civic-survey run \
-  --input examples/quarter.csv --margins examples/margins.csv \
-  --config examples/report-confidential.json --output output/quarter-confidential \
-  --analyst-diagnostics output/private/quarter-diagnostics.json
-```
+The public bundle omits cell counts used for estimation, weighted bases, effective sample sizes, design degrees of freedom, input fingerprints, calibration diagnostics and detailed suppression reasons. Estimates that pass screening retain their uncertainty measures. To keep detailed aggregate diagnostics, add `--analyst-diagnostics output/private/quarter-diagnostics.json` to the [confidential example command](../README.md#try-it). Use a new file outside the bundle in a directory with access limited to authorized analysts. The diagnostics file may contain suppressed estimates and should stay out of circulation and version control. The verifier rejects files and subdirectories outside the confidential manifest's file list.
 
 Before sharing the public bundle, have the release owner approve the visible groups, metadata, estimates and uncertainty measures against previous waves and other available information. Complementary suppression checks linear weighted numerators within one bundle. The approval should also address reconstruction across releases, small groups, outcome bounds and nonlinear inference.
