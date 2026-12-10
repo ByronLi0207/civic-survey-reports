@@ -395,7 +395,10 @@ def verify_pdf_content(
             raise ValueError("Board population or reporting period differs from the manifest")
         if outcomes:
             primary = next(iter(outcomes.values()))
-            if compact(f"BOARD BRIEF {primary} {scope_and_headline}") not in board_text:
+            if not any(
+                compact(f"{label} {primary} {scope_and_headline}") in board_text
+                for label in ("Board brief", "BOARD BRIEF")
+            ):
                 raise ValueError("Board PDF title differs from the primary outcome")
     if manifest["format_version"] >= 3:
         verify_board_chart(text, board_rows, display_labels[:len(board_rows)], manifest, group_count)

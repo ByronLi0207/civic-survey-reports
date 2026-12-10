@@ -96,7 +96,7 @@ def test_verifier_accepts_rehashed_html_with_different_css(bundle):
     path = bundle / "board-summary.html"
     original = path.read_text(encoding="utf-8")
     assert f"<style>{HTML_STYLES}</style>" in original
-    updated = original.replace("#142b40", "#142b41", 1)
+    updated = original.replace("background: #fff", "background: #fdfdfd", 1)
     assert updated != original
     path.write_text(updated, encoding="utf-8")
     _update_artifact_hash(bundle, path.name)

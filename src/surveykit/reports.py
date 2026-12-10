@@ -20,7 +20,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table as ExcelTable
 from openpyxl.worksheet.table import TableStyleInfo
 from openpyxl.writer.theme import theme_xml
-from reportlab.lib.colors import HexColor, white
+from reportlab.lib.colors import HexColor
 from reportlab.lib.enums import TA_LEFT, TA_RIGHT
 from reportlab.lib.pagesizes import landscape, letter
 from reportlab.lib.styles import ParagraphStyle
@@ -35,13 +35,15 @@ from .statistics import OVERALL_CELL_ID, OVERALL_TABLE_ID, cell_identity, table_
 
 NAVY = "142B40"
 INK = "23384B"
-SLATE = "4A5D6B"
 TEAL = "116D6C"
 MINT = "E7F3F0"
 PAPER = "F3F6F8"
-LINE = "D7E1E8"
 OCHRE = "75490E"
 AMBER = "FCF0DB"
+
+REPORT_TEXT = "000000"
+REPORT_MUTED = "333333"
+REPORT_RULE = "D6D6D6"
 
 PRODUCT = "Civic Survey Reports"
 BOARD_CHART_LIMIT = 8
@@ -522,7 +524,7 @@ def _color(hex_color: str):
     return HexColor(f"#{hex_color}")
 
 
-def _paragraph(text, size: int = 10, color: str = INK, bold: bool = False, **layout) -> Paragraph:
+def _paragraph(text, size: int = 10, color: str = REPORT_TEXT, bold: bool = False, **layout) -> Paragraph:
     style = ParagraphStyle(
         "report",
         fontName=_font_name(bold),
@@ -536,17 +538,17 @@ def _paragraph(text, size: int = 10, color: str = INK, bold: bool = False, **lay
 
 def _report_table(
     section: str, headings: tuple[str, ...], rows: list[tuple], widths: tuple[int, ...],
-    *, numeric_columns: set[int], flags: bool = False,
+    *, numeric_columns: set[int],
 ) -> LongTable:
-    title = [_paragraph(section, 14, NAVY, bold=True)] + [""] * (len(headings) - 1)
+    title = [_paragraph(section, 14, bold=True)] + [""] * (len(headings) - 1)
     header = [
-        _paragraph(text, 8, "FFFFFF", bold=True, alignment=TA_RIGHT if column in numeric_columns else TA_LEFT)
+        _paragraph(text, 8, bold=True, alignment=TA_RIGHT if column in numeric_columns else TA_LEFT)
         for column, text in enumerate(headings)
     ]
     body = [
         [
             _paragraph(
-                value, 8, OCHRE if flags and column == len(row) - 1 and value != STATUS["publishable"] else INK,
+                value, 8,
                 alignment=TA_RIGHT if column in numeric_columns else TA_LEFT,
             )
             for column, value in enumerate(row)
@@ -557,12 +559,11 @@ def _report_table(
     table.setStyle(TableStyle([
         ("SPAN", (0, 0), (-1, 0)),
         ("LEFTPADDING", (0, 0), (-1, 0), 0),
-        ("BACKGROUND", (0, 1), (-1, 1), _color(TEAL)),
-        ("ROWBACKGROUNDS", (0, 2), (-1, -1), [white, _color(PAPER)]),
+        ("LINEBELOW", (0, 1), (-1, 1), 0.6, _color(REPORT_TEXT)),
+        ("LINEBELOW", (0, 2), (-1, -1), 0.4, _color(REPORT_RULE)),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("TOPPADDING", (0, 0), (-1, -1), 5),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-        ("LINEBELOW", (0, -1), (-1, -1), 0.5, _color(LINE)),
         *(
             (position, (column, 1), (column, -1), 4)
             for column in numeric_columns
@@ -642,7 +643,7 @@ def _display_calibration_row(row: tuple) -> tuple:
 def _write_crosstabs(tables: list[CrosstabTable], metadata: Mapping, path: Path):
     width, height = landscape(letter)
     heading = _fit_paragraphs(
-        (_title(metadata),), width - 84, 40, 16, 10, "FFFFFF", "Crosstab title", bold=True,
+        (_title(metadata),), width - 84, 40, 20, 10, REPORT_TEXT, "Crosstab title", bold=True,
     )
     pdf = SimpleDocTemplate(
         str(path), pagesize=(width, height), title=f"Survey crosstabs - {_title(metadata)}", author=PRODUCT,
@@ -651,29 +652,28 @@ def _write_crosstabs(tables: list[CrosstabTable], metadata: Mapping, path: Path)
 
     def frame(page, document):
         page.saveState()
-        page.setFillColor(_color(NAVY))
-        page.rect(0, height - 73, width, 73, fill=1, stroke=0)
-        _text(page, 42, height - 25, "SURVEY CROSSTABS", 9, "C0DDDC", bold=True)
+        _text(page, 42, height - 25, "Survey crosstabs", 9, REPORT_MUTED)
         _draw_paragraphs(page, heading, 42, height - 31)
-        page.setStrokeColor(_color(LINE))
+        page.setStrokeColor(_color(REPORT_RULE))
+        page.setLineWidth(0.5)
         page.line(42, 35, width - 42, 35)
-        _text(page, 42, 21, shorten(_scope(metadata), 105), 8, SLATE)
-        _text(page, width - 46, 21, str(document.page), 8, SLATE, align="right")
+        _text(page, 42, 21, shorten(_scope(metadata), 105), 8, REPORT_MUTED)
+        _text(page, width - 46, 21, str(document.page), 8, REPORT_TEXT, align="right")
         page.restoreState()
 
-    flowables = [_paragraph(_crosstab_intro(metadata), 10, SLATE), Spacer(1, 12)]
+    flowables = [_paragraph(_crosstab_intro(metadata), 10), Spacer(1, 12)]
     for _, caption, rows in tables:
         flowables.append(_report_table(
             caption, CROSSTAB_HEADERS, [crosstab_display_row(row) for row in rows],
             (174, 40, 43, 45, 50, 57, 40, 47, 47, 165),
-            numeric_columns=set(range(1, 9)), flags=True,
+            numeric_columns=set(range(1, 9)),
         ))
         flowables.append(Spacer(1, 10))
 
     for index, (label, note) in enumerate(_method_notes(metadata)):
-        section = [_paragraph(label, 10, TEAL, bold=True), _paragraph(note, 9, INK), Spacer(1, 8)]
+        section = [_paragraph(label, 10, bold=True), _paragraph(note, 9), Spacer(1, 8)]
         if index == 0:
-            section[:0] = [_paragraph("Methods and sources", 17, NAVY, bold=True), Spacer(1, 9)]
+            section[:0] = [_paragraph("Methods and sources", 17, bold=True), Spacer(1, 9)]
         flowables.append(KeepTogether(section))
     calibration = list(_calibration(metadata))
     if calibration:
@@ -708,10 +708,11 @@ def _fit_paragraphs(
     raise ValueError(f"{field} does not fit in the PDF. Use shorter wording.")
 
 
-def _draw_paragraphs(page, fitted: tuple[tuple[Paragraph, float], ...], x: float, top: float) -> None:
+def _draw_paragraphs(page, fitted: tuple[tuple[Paragraph, float], ...], x: float, top: float) -> float:
     for paragraph, height in fitted:
         top -= height
         paragraph.drawOn(page, x, top)
+    return top
 
 
 def _fit(text: str, width: float, size: int, *, bold=False) -> str:
@@ -737,20 +738,21 @@ def _overall_facts(overall: Mapping, confidence: str) -> tuple[tuple[str, str], 
     )
 
 
-def _headline(page, overall: Mapping, confidence: str):
-    widgets = (
-        (48, 163, 28, MINT),
-        (223, 170, 16, PAPER),
-        (405, 159, 24, PAPER),
-    )
-    for (x, width, size, fill), (title, value) in zip(widgets, _overall_facts(overall, confidence)):
-        page.setFillColor(_color(fill))
-        page.roundRect(x, 520, width, 67, 7, fill=1, stroke=0)
-        _text(page, x + 13, 565, title, 10, SLATE, bold=True)
-        _text(page, x + 13, 541, value, size, NAVY, bold=True)
+def _draw_overall_facts(page, overall: Mapping, confidence: str, top: float) -> float:
+    page.setStrokeColor(_color(REPORT_TEXT))
+    page.setLineWidth(0.5)
+    page.line(48, top, 362, top)
+    page.setStrokeColor(_color(REPORT_RULE))
+    for label, value in _overall_facts(overall, confidence):
+        _text(page, 48, top - 12, label, 10, REPORT_TEXT)
+        _text(page, 362, top - 12, value, 10, REPORT_TEXT, align="right")
+        top -= 18
+        page.line(48, top, 362, top)
     if overall["status"] != "publishable":
         reason = _fit(_reason(overall) or STATUS[overall["status"]], 510, 9)
-        _text(page, 48, 504, reason, 9, OCHRE)
+        top -= 15
+        _text(page, 48, top, reason, 9, REPORT_TEXT)
+    return top
 
 
 def _axis_scale(bounds: Iterable[float]) -> tuple[float, float]:
@@ -821,62 +823,59 @@ def board_chart_footnote(rows: list[dict]) -> str:
     return "See the crosstabs for full labels." if shortened else ""
 
 
-def _plot_domains(page, table: str, rows: list[dict], confidence: str):
-    page.setFillColor(white)
-    page.setStrokeColor(_color(LINE))
-    page.roundRect(48, 174, 516, 303, 9, fill=1, stroke=1)
-    _text(page, 66, 448, board_chart_heading(table), 17, NAVY, bold=True)
-    _text(page, 66, 429, f"Weighted estimates with {confidence} confidence intervals", 10, SLATE)
+def _plot_domains(page, table: str, rows: list[dict], confidence: str, top: float) -> float:
+    _text(page, 48, top, board_chart_heading(table), 17, REPORT_TEXT, bold=True)
+    _text(page, 48, top - 18, f"Weighted estimates with {confidence} confidence intervals", 10, REPORT_TEXT)
     plotted = rows[:BOARD_CHART_LIMIT]
+    if not plotted:
+        _text(page, 48, top - 49, "This run contains an overall estimate only.", 11, REPORT_TEXT)
+        return top - 49
+
     axis_upper, step = _axis_scale(
         min(1.0, value) for row in plotted if (value := _published(row, "upper")) is not None
     )
-    start_x = 212
-    end_x = 427
-    chart_bottom = 218
-    chart_top = 412
+    start_x, end_x = 205, 436
+    chart_top = top - 33
+    chart_bottom = max(218, chart_top - 36 * len(plotted))
 
     def x_position(value: float) -> float:
         return start_x + (end_x - start_x) * max(0, min(axis_upper, value)) / axis_upper
 
-    if not plotted:
-        _text(page, 306, 320, "This run contains an overall estimate only.", 11, SLATE, align="center")
-        return
-
+    page.setStrokeColor(_color(REPORT_RULE))
+    page.setLineWidth(0.4)
     for index in range(round(axis_upper / step) + 1):
         value = index * step
         x = x_position(value)
-        page.setStrokeColor(_color(LINE))
-        page.setLineWidth(0.55)
         page.line(x, chart_bottom, x, chart_top)
         label = f"{value:.1%}" if step == 0.025 else f"{value:.0%}"
-        _text(page, x, 204, label, 8, SLATE, align="center")
+        _text(page, x, chart_bottom - 13, label, 8, REPORT_TEXT, align="center")
 
-    spacing = min(44, (chart_top - chart_bottom) / len(plotted))
-    top = (chart_top + chart_bottom + spacing * len(plotted)) / 2
+    spacing = (chart_top - chart_bottom) / len(plotted)
+    page.setStrokeColor(_color(REPORT_MUTED))
+    page.setLineWidth(0.7)
     for index, (row, display) in enumerate(zip(plotted, board_chart_display_rows(plotted))):
-        y = top - (index + 0.5) * spacing
+        y = chart_top - (index + 0.5) * spacing
         label, metric, *interval = display
-        _text(page, 66, y - 3, label, 10, INK)
+        _text(page, 48, y - 3, label, 10, REPORT_TEXT)
         if not interval:
-            _text(page, 545, y - 3, metric, 8, OCHRE, bold=True, align="right")
+            _text(page, 564, y - 3, metric, 8, REPORT_TEXT, align="right")
             continue
         estimate = _published(row, "estimate")
         lower, upper = (_published(row, field) for field in ("lower", "upper"))
         low_x, high_x = (x_position(value) for value in (lower, upper))
-        page.setLineWidth(1.4)
-        page.setStrokeColor(_color(TEAL))
         page.line(low_x, y, high_x, y)
         for x in (low_x, high_x):
             page.line(x, y - 3, x, y + 3)
-        page.setFillColor(_color(TEAL))
-        page.circle(x_position(estimate), y, 3.6, fill=1, stroke=0)
-        _text(page, 545, y + 1, metric, 10, TEAL, bold=True, align="right")
-        _text(page, 545, y - 10, interval[0], 8, SLATE, align="right")
+        page.setFillColor(_color(REPORT_TEXT))
+        page.circle(x_position(estimate), y, 2.2, fill=1, stroke=0)
+        _text(page, 564, y + 1, metric, 10, REPORT_TEXT, align="right")
+        _text(page, 564, y - 10, interval[0], 8, REPORT_TEXT, align="right")
 
     footnote = board_chart_footnote(rows)
     if footnote:
-        _text(page, 66, 187, footnote, 8, SLATE)
+        _text(page, 48, chart_bottom - 30, footnote, 8, REPORT_TEXT)
+        return chart_bottom - 30
+    return chart_bottom - 13
 
 
 def _subgroup_release_summary(groups: dict[str, list[dict]]) -> str:
@@ -894,44 +893,41 @@ def _board_note(metadata: Mapping) -> str:
 def _board_text_blocks(metadata: Mapping) -> tuple:
     sources = " / ".join(value for _, value in _sources(metadata))
     return (
-        _fit_paragraphs((_title(metadata),), 516, 75, 30, 12, "FFFFFF", "Board title", bold=True),
-        _fit_paragraphs(board_scope_lines(metadata), 516, 62, 11, 7, "B6D9D4", "Board population and period"),
-        _fit_paragraphs((_board_note(metadata),), 516, 50, 10, 7, SLATE, "Board note"),
-        _fit_paragraphs((sources,) if sources else (), 516, 37, 8, 6, SLATE, "Board sources"),
+        _fit_paragraphs((_title(metadata),), 516, 75, 26, 12, REPORT_TEXT, "Board title", bold=True),
+        _fit_paragraphs(board_scope_lines(metadata), 516, 62, 11, 7, REPORT_TEXT, "Board population and period"),
+        _fit_paragraphs((_board_note(metadata),), 516, 50, 10, 7, REPORT_TEXT, "Board note"),
+        _fit_paragraphs((sources,) if sources else (), 516, 37, 8, 6, REPORT_MUTED, "Board sources"),
     )
 
 
 def _write_board(groups: dict[str, list[dict]], chart_id: str | None, metadata: Mapping, text: tuple, path: Path):
-    width, height = letter
     page = canvas.Canvas(str(path), pagesize=letter, invariant=1, pageCompression=1)
     page.setTitle(f"Board brief - {_title(metadata)}")
     page.setAuthor(PRODUCT)
-    page.setFillColor(_color(NAVY))
-    page.rect(0, 591, width, height - 591, fill=1, stroke=0)
-    page.setFillColor(_color(TEAL))
-    page.rect(0, 787, width, 5, fill=1, stroke=0)
-    _text(page, 48, 754, "BOARD BRIEF", 10, "B6D9D4", bold=True)
+    _text(page, 48, 752, "Board brief", 9, REPORT_MUTED)
     title, scope, note, sources = text
-    _draw_paragraphs(page, title, 48, 733)
-    _draw_paragraphs(page, scope, 48, 655)
+    top = _draw_paragraphs(page, title, 48, 733)
+    top = _draw_paragraphs(page, scope, 48, top - 8) - 13
 
     overall = next(iter(groups.get(OVERALL_TABLE_ID, [])), None)
     if overall:
-        _headline(page, overall, _confidence(metadata))
+        top = _draw_overall_facts(page, overall, _confidence(metadata), top)
     else:
-        _text(page, 48, 554, "No overall estimate was supplied for this report.", 12, SLATE)
+        _text(page, 48, top, "No overall estimate was supplied for this report.", 11, REPORT_TEXT)
     chart_rows = groups[chart_id] if chart_id is not None else []
     chart_title = chart_rows[0]["table"] if chart_rows else "Crosstabs"
-    _plot_domains(page, chart_title, chart_rows, _confidence(metadata))
+    chart_bottom = _plot_domains(page, chart_title, chart_rows, _confidence(metadata), top - 32)
 
-    _text(page, 48, 146, _subgroup_release_summary(groups), 12, NAVY, bold=True)
-    _text(page, 48, 127, "Release policy", 9, SLATE, bold=True)
-    _text(page, 132, 127, _release_policy(metadata), 9, INK)
-    _text(page, 313, 127, "Weighting method", 9, SLATE, bold=True)
-    _text(page, 414, 127, _weighting_method(metadata), 9, INK)
-    _draw_paragraphs(page, note, 48, 113)
-    _text(page, 48, 63, DISCLOSURE_REVIEW_NOTE, 9, SLATE)
-    page.setStrokeColor(_color(LINE))
+    release_y = chart_bottom - 34
+    _text(page, 48, release_y, _subgroup_release_summary(groups), 12, REPORT_TEXT, bold=True)
+    _text(page, 48, release_y - 19, "Release policy", 9, REPORT_TEXT, bold=True)
+    _text(page, 132, release_y - 19, _release_policy(metadata), 9, REPORT_TEXT)
+    _text(page, 313, release_y - 19, "Weighting method", 9, REPORT_TEXT, bold=True)
+    _text(page, 414, release_y - 19, _weighting_method(metadata), 9, REPORT_TEXT)
+    _draw_paragraphs(page, note, 48, release_y - 33)
+    _text(page, 48, 63, DISCLOSURE_REVIEW_NOTE, 9, REPORT_TEXT)
+    page.setStrokeColor(_color(REPORT_RULE))
+    page.setLineWidth(0.5)
     page.line(48, 57, 564, 57)
     _draw_paragraphs(page, sources, 48, 45)
     page.showPage()
@@ -939,22 +935,40 @@ def _write_board(groups: dict[str, list[dict]], chart_id: str | None, metadata: 
 
 
 HTML_STYLES = """
-:root { color: #23384b; background: #ffffff; font: 16px/1.5 system-ui, sans-serif; }
-main { max-width: 72rem; margin: 0 auto; padding: clamp(1rem, 4vw, 3rem); }
-header { border-bottom: 0.2rem solid #116d6c; padding-bottom: 1rem; }
-h1, h2 { line-height: 1.2; color: #142b40; }
-section { margin: 2rem 0; }
-dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); gap: 1rem; }
-dl div { background: #f3f6f8; border-radius: 0.4rem; padding: 0.6rem 1rem; }
-dt { font-weight: 700; } dd { margin: 0.3rem 0 0; }
-caption, th, td { padding: 0.55rem 0.7rem; text-align: left; }
-caption { color: #142b40; font-weight: 700; font-size: 1.1rem; }
-table { width: 100%; border-collapse: collapse; border-bottom: 1px solid #d7e1e8; }
-thead th { color: #ffffff; background: #116d6c; }
-tbody th { overflow-wrap: anywhere; }
-tbody tr:nth-child(even) { background: #f3f6f8; }
-.table-scroll { overflow-x: auto; margin-bottom: 1rem; }
-.table-scroll:focus-visible { outline: 0.15rem solid #116d6c; outline-offset: 0.15rem; }
+:root { color: #000; background: #fff; font: 16px/1.5 system-ui, sans-serif; }
+body { margin: 0; }
+main { max-width: 72rem; margin: 0 auto; padding: clamp(1rem, 4vw, 2.5rem); overflow-wrap: anywhere; }
+header { border-bottom: 1px solid #000; padding-bottom: 0.75rem; }
+header p { margin: 0.3rem 0; }
+h1, h2 { line-height: 1.2; }
+h1 { margin: 0 0 0.5rem; font-size: 2rem; }
+h2 { margin: 0 0 0.75rem; font-size: 1.25rem; }
+section { margin: 1.5rem 0; }
+a { color: inherit; }
+dl { margin: 0.75rem 0; border-top: 1px solid #000; }
+dl div {
+    display: grid;
+    grid-template-columns: minmax(0, min(42%, 14rem)) minmax(0, 1fr);
+    gap: 0.75rem;
+    padding: 0.35rem 0;
+    border-bottom: 1px solid #ddd;
+}
+dt { font-weight: 600; }
+dd { margin: 0; }
+caption, th, td { padding: 0.4rem 0.65rem; text-align: left; }
+caption { padding-left: 0; font-weight: 700; font-size: 1.1rem; }
+table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+thead { border-top: 1px solid #000; border-bottom: 1px solid #000; }
+thead th { white-space: nowrap; }
+tbody tr { border-bottom: 1px solid #ddd; }
+th, td { vertical-align: top; }
+tbody th { min-width: 7rem; }
+tbody td:last-child { min-width: 9rem; }
+table[data-table-id] tbody td:not(:last-child),
+table:not([data-table-id]) tbody td:nth-child(n+3) { white-space: nowrap; }
+table:not([data-table-id]) tbody td:nth-child(2) { min-width: 6ch; }
+.table-scroll { overflow-x: auto; margin-bottom: 1.25rem; }
+.table-scroll:focus-visible { outline: 2px solid #000; outline-offset: 2px; }
 """
 
 
