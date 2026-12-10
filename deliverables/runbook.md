@@ -12,7 +12,7 @@ Use `run` for one binary question and `run-wave` for several questions from the 
 
 Use UTF-8 CSVs with a header. Quote numbers with thousands separators, such as `"1,250"`. Named unused columns can stay in the files. For `run`, match the factor names in the settings and controls. Give missing categorical labels an explicit level when you intend to include them. Match all calibration levels to controls and preserve missing outcome records. Each cluster ID is nested within its stratum, so repeated PSU labels in different strata are allowed.
 
-For `run-wave`, list the binary outcome columns in `outcomes`. See the [bundled example](../README.md#report-several-outcomes-in-one-wave). The board brief covers the first outcome.
+For `run-wave`, list the binary outcome columns in `outcomes`. See the [bundled example](../docs/details.md#report-several-outcomes-in-one-wave). The board brief covers the first outcome.
 
 Use unique keys in the report JSON, including nested objects. Displayed crosstab table, category and calibration labels can contain up to 240 characters. The limit covers joined labels in crossed tables. The board accepts titles, populations and reporting periods up to 160 characters and notes up to 325. Shorten a field if its measured wrapping exceeds the available space.
 
@@ -76,12 +76,12 @@ The standard precision thresholds require valid n of at least 30, Kish effective
 
 Marginals and overlapping tables can disclose a withheld weighted rate by differencing under the precision policy. Set `"disclosure": "complementary"` to check whether released rates and denominators from this bundle determine a withheld weighted numerator through exact linear combinations. The tool follows report order and adds suppressions as needed. Place higher-priority tables earlier in `domains`. See [statistical disclosure guidance](https://www150.statcan.gc.ca/n1/pub/12-539-x/steps-etapes/4058325-eng.htm).
 
-The [README example](../README.md#try-it) shows what complementary suppression changes in the service-area split.
+The [complementary example](../docs/details.md#hide-rates-that-can-be-worked-out-from-other-cells) shows what complementary suppression changes in the service-area split.
 
 ### Prepare a confidential export
 
 Set `"release_profile": "confidential"` and `"disclosure": "complementary"`. For each field used in `domains`, include an ordered list of approved category labels in `approved_levels`. The example approves the two service areas. The report follows the approved order and includes absent approved categories as withheld rows. An input value outside the approved list stops export, including when its outcome is missing.
 
-The public bundle omits cell counts used for estimation, weighted bases, effective sample sizes, design degrees of freedom, input fingerprints, calibration diagnostics and detailed suppression reasons. Estimates that pass screening retain their uncertainty measures. To keep detailed aggregate diagnostics, add `--analyst-diagnostics output/private/quarter-diagnostics.json` to the [confidential example command](../README.md#try-it). Use a new file outside the bundle in a directory with access limited to authorized analysts. The diagnostics file may contain suppressed estimates and should stay out of circulation and version control. The verifier rejects files and subdirectories outside the confidential manifest's file list.
+The public bundle omits cell counts used for estimation, weighted bases, effective sample sizes, design degrees of freedom, input fingerprints, calibration diagnostics and detailed suppression reasons. Estimates that pass screening retain their uncertainty measures. To keep detailed aggregate diagnostics, add `--analyst-diagnostics output/private/quarter-diagnostics.json` to the [confidential example command](../docs/details.md#prepare-a-confidential-export). Use a new file outside the bundle in a directory with access limited to authorized analysts. The diagnostics file may contain suppressed estimates and should stay out of circulation and version control. The verifier rejects files and subdirectories outside the confidential manifest's file list.
 
 Before sharing the public bundle, have the release owner approve the visible groups, metadata, estimates and uncertainty measures against previous waves and other available information. Complementary suppression checks linear weighted numerators within one bundle. The approval should also address reconstruction across releases, small groups, outcome bounds and nonlinear inference.
