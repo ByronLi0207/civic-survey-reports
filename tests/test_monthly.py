@@ -167,3 +167,107 @@ def test_confidential_month_keeps_valid_counts_out_of_console_and_report(tmp_pat
     assert "vendor_input" not in manifest["report"]
     assert "vendor_settings" not in manifest["report"]
     assert (output / "respondents.csv").is_file()
+
+
+def test_park_text_answers_feed_the_same_workbook_in_single_file_mode(tmp_path, capsys):
+    outcome = "Satisfied with park cleanliness"
+    source = EXAMPLES / "park-vendor.csv"
+    settings = EXAMPLES / "park-month.json"
+    october = tmp_path / "october"
+    november = tmp_path / "november"
+    workbook_path = tmp_path / "handoff" / "park.xlsx"
+
+    def args(month, output):
+        return [
+            "run-month", "--input", str(source), "--config", str(settings),
+            "--month", month, "--output", str(output),
+        ]
+
+    assert main(args("2026-10", october)) == 0
+    assert main(args("2026-11", november)) == 0
+    capsys.readouterr()
+
+    # Recalculate directly from the survey answers and weights. A neutral
+    # answer goes into the denominator but contributes no yes weight.
+    _, original = csv_rows(source)
+    original = {row["household_id"]: row for row in original}
+    rates = []
+    counts = []
+    for folder, month in ((october, "10"), (november, "11")):
+        fields, prepared = csv_rows(folder / "respondents.csv")
+        assert fields == ["stratum", "psu", "base_weight", "ward", "household_id", outcome]
+        assert len(prepared) == 96
+        assert {row["household_id"] for row in prepared} == {
+            code for code in original if code.startswith(month)
+        }
+        positive = total = Decimal(0)
+        valid_count = 0
+        for row in prepared:
+            raw = original[row["household_id"]]
+            assert row["ward"] == raw["ward_code"]
+            assert row["stratum"] == raw["Sample_Stratum"]
+            assert row["psu"] == raw["sample_block_id"]
+            answer = raw[" Park_Cleanliness_Rating "].strip().lower()
+            if answer in {"", "not applicable", "don't know"}:
+                assert row[outcome] == ""
+                continue
+            weight = Decimal(raw[" FINAL_HOUSEHOLD_WEIGHT "].replace(",", ""))
+            total += weight
+            valid_count += 1
+            if answer in {"very satisfied", "somewhat satisfied"}:
+                positive += weight
+                assert row[outcome] == "1"
+            else:
+                assert row[outcome] == "0"
+        rates.append(float(100 * positive / total))
+        counts.append(valid_count)
+
+    comparison_args = args("2026-11", workbook_path) + [
+        "--earlier", str(october / "report"), "--confirm-comparable", "--comparison-only",
+    ]
+    assert main(comparison_args) == 0
+    assert capsys.readouterr().out.replace("\\", "/").splitlines() == [
+        "Compared 2 of 3 cells across 1 outcome.",
+        f"{outcome} had {counts[1]} valid responses in 2026-11.",
+        f"Wrote {workbook_path.as_posix()}.",
+    ]
+    assert list(workbook_path.parent.iterdir()) == [workbook_path]
+    workbook = load_workbook(workbook_path, read_only=True)
+    try:
+        assert workbook.sheetnames == ["Monthly summary", "Wave comparison", "Notes"]
+        summary = list(workbook["Monthly summary"].values)
+        overall = next(row for row in summary if row[:2] == (outcome, "All respondents"))
+        assert [float(value.split()[0]) for value in overall[2:4]] == pytest.approx(rates, abs=0.051)
+        assert overall[4] == pytest.approx(rates[1] - rates[0])
+        ward = next(row for row in workbook["Wave comparison"].values if row[0] == outcome and row[2] == "02")
+        assert ward[12] == '[["ward"],["02"]]'
+        notes = {row[0]: row[1:] for row in workbook["Notes"].values}
+        definition, later_definition = notes[f"Definition - {outcome}"]
+        assert later_definition is None  # The shared definition appears once.
+        for phrase in (
+            '"Very satisfied", "Somewhat satisfied" as yes (1)',
+            '"Very dissatisfied" as no (0)',
+            "The denominator includes only these answers.",
+            'Exclude blank answers and "Not applicable", "Don\'t know".',
+        ):
+            assert phrase in definition
+        assert notes[f"Valid responses - {outcome}"] == tuple(counts)
+        assert notes["Weight source"] == ("Simulated final weights in represented households", None)
+    finally:
+        workbook.close()
+
+    original_workbook = workbook_path.read_bytes()
+    assert main(comparison_args) == 2
+    assert "output file already exists" in capsys.readouterr().err
+    assert workbook_path.read_bytes() == original_workbook
+
+
+@pytest.mark.parametrize(("extension", "with_earlier"), [("xlsx", False), ("csv", True)])
+def test_comparison_only_requires_an_earlier_report_and_excel_path(tmp_path, capsys, extension, with_earlier):
+    output = tmp_path / f"comparison.{extension}"
+    args = month_args(NOVEMBER, "2026-11", output) + ["--comparison-only"]
+    if with_earlier:
+        args += ["--earlier", str(tmp_path / "earlier" / "report"), "--confirm-comparable"]
+    assert main(args) == 2
+    assert "--comparison-only requires --earlier and a new .xlsx output file." in capsys.readouterr().err
+    assert not output.exists()

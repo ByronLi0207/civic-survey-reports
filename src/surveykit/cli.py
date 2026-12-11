@@ -763,7 +763,8 @@ def main(argv: list[str] | None = None) -> int:
     monthly.add_argument("--earlier", type=Path, help="earlier report directory with estimates.csv")
     monthly.add_argument("--confirm-comparable", action="store_true", help="confirm comparability with the earlier wave")
     monthly.add_argument("--group-labels", type=Path, help="CSV of group codes and names for the comparison")
-    monthly.add_argument("--output", required=True, type=Path, help="output directory that does not exist yet")
+    monthly.add_argument("--comparison-only", action="store_true", help="write only the comparison workbook")
+    monthly.add_argument("--output", required=True, type=Path, help="new output directory or .xlsx file with --comparison-only")
     for command, help_text in (
         ("run", "run a survey wave from local CSV files"),
         ("run-wave", "report multiple binary outcomes from one survey wave"),
@@ -798,6 +799,7 @@ def main(argv: list[str] | None = None) -> int:
             counts, compared = run_month(
                 args.input, args.config, args.month, args.output,
                 earlier=args.earlier, confirm_comparable=args.confirm_comparable, group_labels=args.group_labels,
+                comparison_only=args.comparison_only,
             )
             if compared is not None:
                 paired, total, outcomes = compared
@@ -808,6 +810,9 @@ def main(argv: list[str] | None = None) -> int:
             for outcome, count in counts.items():
                 label = "response" if count == 1 else "responses"
                 print(f"{outcome} had {count:,} valid {label} in {args.month}.")
+            if args.comparison_only:
+                print(f"Wrote {args.output}.")
+                return 0
             if compared is not None:
                 print(f"Wrote {args.output / 'comparison.xlsx'}.")
             print(f"Wrote {args.output / 'respondents.csv'} and the report in {args.output / 'report'}.")

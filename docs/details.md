@@ -138,6 +138,48 @@ service rating row with cell ID `[["ward"],["01"]]` has `Suppressed` for Novembe
 and a blank change. Change is blank when either estimate is screened out or
 absent. Use a design-based contrast for inference on the change.
 
+### Estimate the change interval for independent waves
+
+Use the two synthetic boarding CSVs created in the [preparation step above](#compare-two-survey-waves).
+With the [R survey package](https://r-survey.r-forge.r-project.org/pkgdown/docs/)
+installed, run this example from the repository root.
+
+```sh
+Rscript --vanilla examples/compare_transit_intervals.R \
+  output/boarding/transit-2026-10.csv output/boarding/transit-2026-11.csv \
+  output/boarding/wait-change.md
+```
+
+```text
+95% intervals excluded zero in 0 of 2 wards.
+Wrote output/boarding/wait-change.md.
+```
+
+For the share of rider trips with a wait over 15 minutes, the file reports
+November minus October. Change and both interval bounds are in percentage
+points.
+
+| Ward code | Change (percentage points) | 95% interval lower | 95% interval upper |
+| --- | ---: | ---: | ---: |
+| 01 | -1.5 | -10.4 | 7.5 |
+| 02 | +7.3 | -3.2 | 17.9 |
+
+Use a `.csv` output path for a spreadsheet. Import the ward code as text in
+Excel to keep leading zeros. Use a new file path in an existing folder. Choose
+Markdown for ward codes that start with `=`, `+`, `-`, or `@`.
+To use your own data, supply one CSV per wave with
+`stratum`, `psu`, `base_weight`, `Ward` and `Waited more than 15 minutes`.
+Use final rider-trip weights and code the answer as 0, 1 or blank. Blank answers
+stay in the design and leave the denominator. Each ward needs valid answers
+from at least two PSUs in a stratum and a positive variance in each wave.
+
+Use this example for comparable, independently drawn probability samples.
+For overlapping samples, estimate the covariance between waves. The script
+adds the two stratified Taylor variances, treats final weights as fixed, and
+uses an approximate t interval with Welch-Satterthwaite degrees of freedom.
+It assumes at least two sampled PSUs per stratum and no finite-population
+correction. Apply your release rules before sharing the intervals.
+
 ## Make a monthly comparison workbook
 
 Follow the [boarding interview setup](#compare-two-survey-waves) to create
@@ -220,7 +262,7 @@ The workbook starts with `Monthly summary`. Estimates and 95% confidence
 intervals are percentages. `n` is the unweighted number of valid responses.
 Change is November minus October, calculated before rounding.
 
-| Outcome | Group | October 2026 | November 2026 | Change (percentage points) |
+| Outcome | Group | Earlier wave<br>2026-10 | Later wave<br>2026-11 | Change (percentage points) |
 | --- | --- | --- | --- | ---: |
 | On-time pickup | All respondents | 76.4 (72.0 to 80.8); n=464 | 72.2 (66.9 to 77.6); n=464 | -4.2 |
 | On-time pickup | 02 - East Grove | Suppressed | Suppressed | |
@@ -255,6 +297,58 @@ Use `report` as `--earlier` next month.
 
 The output CSV uses UTF-8 with a BOM. If Excel would convert a code such as `02`
 to a number, import the code column as Text. [Excel import settings](https://support.microsoft.com/en-us/excel/data-import-and-analysis-options-in-excel)
+
+### Map vendor answer choices
+
+The [simulated park survey CSV](../examples/park-vendor.csv) contains 96
+households per month in two wards. The [park settings](../examples/park-month.json)
+use `answers.yes` for very or somewhat satisfied and `answers.no` for the
+neutral and dissatisfied choices. These map to `1` and `0`. Blanks and the
+optional `answers.exclude` choices stay blank and do not count in the
+denominator. Matching ignores case and surrounding spaces. Put each choice
+in only one list. For an unlisted choice, fix the CSV or add the choice to
+the appropriate list in the settings. An outcome can use either answer lists
+or a numeric cutoff. The optional `eligible` filter works with both.
+
+From the repository root, keep the first month's prepared CSV and report.
+The CSV keeps household, ward and sampling keys as text.
+
+```sh
+uv run --locked --python 3.13 civic-survey run-month \
+  --input examples/park-vendor.csv --config examples/park-month.json \
+  --month 2026-10 --output output/park-oct
+```
+
+```text
+Satisfied with park cleanliness had 89 valid responses in 2026-10.
+Wrote output/park-oct/respondents.csv and the report in output/park-oct/report.
+```
+
+For a handoff with one file, use `--comparison-only` with an earlier report.
+Use the normal monthly folder when you also need the prepared data and a
+report folder to carry forward to the next month.
+
+```sh
+uv run --locked --python 3.13 civic-survey run-month \
+  --input examples/park-vendor.csv --config examples/park-month.json \
+  --month 2026-11 --earlier output/park-oct/report --confirm-comparable \
+  --comparison-only --output output/park-comparison.xlsx
+```
+
+```text
+Compared 2 of 3 cells across 1 outcome.
+Satisfied with park cleanliness had 88 valid responses in 2026-11.
+Wrote output/park-comparison.xlsx.
+```
+
+These rows are from `Monthly summary`. The rates and 95% interval endpoints are
+percentages. Weights count represented households. `Notes` records the answer
+lists, denominator, settings and input file.
+
+| Outcome | Group | Earlier wave<br>2026-10 | Later wave<br>2026-11 | Change (percentage points) |
+| --- | --- | --- | --- | ---: |
+| Satisfied with park cleanliness | All respondents | 74.1 (65.6 to 82.6); n=89 | 62.6 (54.0 to 71.1); n=88 | -11.5 |
+| Satisfied with park cleanliness | 02 | 75.8 (61.0 to 90.7); n=44 | Suppressed | |
 
 ### Add names and reasons to an existing comparison
 

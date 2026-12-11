@@ -144,3 +144,71 @@ def test_vendor_points_to_inconsistent_eligibility_settings(tmp_path, settings):
     source = vendor_file(tmp_path, "2026-11-01,01,001,12,01,0011,0,yes,5,")
     with pytest.raises(ValueError, match=r"vendor settings 'settings.json': .*eligible: use distinct yes and no codes"):
         prepare_vendor_month(source, settings, "2026-11")
+
+
+def answer_settings(path, **changes):
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["outcomes"][RESOLVED] = {
+        "column": "days_to_resolve_311_business",
+        "definition": "Did the filer say the request was resolved?",
+        "answers": {"yes": ["Resolved"], "no": ["Unresolved"], "exclude": ["Don't know"]},
+        "eligible": {"column": "filed_311_request", "yes": ["Yes"], "no": ["No"]},
+        **changes,
+    }
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+
+def test_answer_mapping_uses_existing_eligibility_and_numeric_rules(tmp_path, settings):
+    answer_settings(settings)
+    source = vendor_file(
+        tmp_path,
+        "2026-11-01,01,001,12,01,0001,0,Yes, RESOLVED ,",
+        "2026-11-01,01,001,12,01,0002,2,yes,Unresolved,",
+        "2026-11-01,01,001,12,01,0003,0,no,Not asked,",
+        "2026-11-01,01,001,12,01,0004,0,yes,Don't know,",
+        "2026-11-01,01,001,12,01,0005,0,yes,,",
+    )
+    content, report, counts = prepare_vendor_month(source, settings, "2026-11")
+    rows = read_standard_csv(content)
+    assert [row[ON_TIME] for row in rows] == ["1", "0", "1", "1", "1"]
+    assert [row[RESOLVED] for row in rows] == ["1", "0", "", "", ""]
+    assert counts[RESOLVED] == 2
+    assert "Include only rows with filed_311_request equal to yes" in report["outcome_definitions"][RESOLVED]
+
+
+def test_unlisted_answer_reports_exact_input_location_and_repair(tmp_path, settings):
+    answer_settings(settings)
+    source = vendor_file(tmp_path, "", "2026-11-01,01,001,12,01,0001,0,Yes,Resolvd,")
+    with pytest.raises(ValueError, match=(
+        r"vendor CSV 'vendor.csv' line 3, column 'days_to_resolve_311_business': unlisted answer 'Resolvd'."
+        r" Correct it in the CSV or add it to answers.yes"
+    )):
+        prepare_vendor_month(source, settings, "2026-11")
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"answers": {"yes": ["Resolved"], "no": ["  resolved  "]}}, "put each answer in only one"),
+        ({"answers": {"yes": ["Resolved"], "no": ["Unresolved"], "exclude": ["Resolved"]}}, "put each answer in only one"),
+        ({"answers": {"yes": ["Resolved", "RESOLVED"], "no": ["Unresolved"]}}, "list each answer code once"),
+        ({"answers": {"yes": [], "no": ["Unresolved"]}}, "list one or more answer codes"),
+        ({"at_most": 5}, "remove unsupported settings at_most"),
+    ],
+)
+def test_answer_group_errors_point_to_vendor_settings(tmp_path, settings, changes, message):
+    answer_settings(settings, **changes)
+    source = vendor_file(tmp_path, "2026-11-01,01,001,12,01,0001,0,Yes,Resolved,")
+    with pytest.raises(ValueError, match=rf"vendor settings 'settings.json': outcomes\..*{message}"):
+        prepare_vendor_month(source, settings, "2026-11")
+
+
+def test_excluded_answers_omit_empty_column_without_dropping_records(tmp_path, settings):
+    answer_settings(settings)
+    source = vendor_file(tmp_path, "2026-11-01,01,001,12,01,0001,0,Yes,Don't know,")
+    content, report, counts = prepare_vendor_month(source, settings, "2026-11")
+    rows = read_standard_csv(content)
+    assert rows[0]["Household ID"] == "0001"
+    assert RESOLVED not in rows[0]
+    assert RESOLVED in report["outcomes"]
+    assert counts[RESOLVED] == 0

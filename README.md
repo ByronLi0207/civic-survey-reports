@@ -49,7 +49,7 @@ Use that example to create the report folder before running the check.
 | [Estimate uninsured rates by age](docs/case-nhanes-insurance.md#prepare-the-nhanes-inputs) | Download two CDC files (3 MB), prepare them, then run `civic-survey run` (steps in the case page) |
 
 The [usage guide](docs/details.md) links to full commands and their output.
-For a monthly handoff, [make a comparison workbook](docs/details.md#make-a-monthly-comparison-workbook) or [run a vendor export](docs/details.md#run-a-vendor-month).
+For a monthly handoff, [make a comparison workbook](docs/details.md#make-a-monthly-comparison-workbook), [run a vendor export](docs/details.md#run-a-vendor-month), or [map vendor answer choices](docs/details.md#map-vendor-answer-choices).
 
 ## Input
 

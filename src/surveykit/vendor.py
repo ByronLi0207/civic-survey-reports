@@ -55,6 +55,17 @@ class OutcomeRule:
         return text + " Exclude blank values."
 
 
+@dataclass(frozen=True)
+class AnswerRule:
+    column: str
+    codes: dict[str, str]
+    note: str
+    eligible: Eligibility | None
+
+    def description(self) -> str:
+        return self.note
+
+
 def _object(value, field: str, required=(), optional=()):
     if not isinstance(value, dict):
         raise ValueError(f"{field} must be a JSON object")
@@ -91,13 +102,41 @@ def _threshold(value, field: str) -> Decimal:
     raise ValueError(f"{field}: use a finite JSON number")
 
 
-def _outcome_rule(label: str, value) -> OutcomeRule:
+def _answer_rule(column: str, definition: str, value, field: str, eligible: Eligibility | None) -> AnswerRule:
+    groups = _object(value, field, ("yes", "no"), ("exclude",))
+    codes = {}
+    choices = {}
+    for group, result in (("yes", "1"), ("no", "0"), ("exclude", "")):
+        values = groups.get(group, [])
+        if group == "exclude" and values == []:
+            continue
+        normalized = _codes(values, f"{field}.{group}")
+        if codes.keys() & set(normalized):
+            raise ValueError(f"{field}.{group}: put each answer in only one of yes, no and exclude")
+        codes.update(dict.fromkeys(normalized, result))
+        choices[group] = ", ".join(json.dumps(option.strip(), ensure_ascii=False) for option in values)
+
+    note = (
+        f"{definition} Count {choices['yes']} as yes (1) and {choices['no']} as no (0). "
+        "The denominator includes only these answers."
+    )
+    if eligible is not None:
+        values = " or ".join(eligible.yes)
+        note += f" Include only rows with {eligible.column} equal to {values}."
+    note += " Exclude blank answers"
+    if "exclude" in choices:
+        note += f" and {choices['exclude']}"
+    return AnswerRule(column, codes, note + ".", eligible)
+
+
+def _outcome_rule(label: str, value) -> OutcomeRule | AnswerRule:
     field = f"outcomes.{label}"
-    entry = _object(value, field, ("column", "at_most", "unit", "definition"), ("minimum", "eligible"))
-    at_most = _threshold(entry["at_most"], f"{field}.at_most")
-    minimum = _threshold(entry["minimum"], f"{field}.minimum") if "minimum" in entry else None
-    if minimum is not None and minimum > at_most:
-        raise ValueError(f"{field}: use a minimum at or below at_most")
+    if isinstance(value, dict) and "answers" in value:
+        entry = _object(value, field, ("column", "answers", "definition"), ("eligible",))
+    else:
+        entry = _object(value, field, ("column", "at_most", "unit", "definition"), ("minimum", "eligible"))
+    column = _text(entry["column"], f"{field}.column")
+    definition = _text(entry["definition"], f"{field}.definition")
     eligible = None
     if "eligible" in entry:
         flag = _object(entry["eligible"], f"{field}.eligible", ("column", "yes", "no"))
@@ -105,14 +144,14 @@ def _outcome_rule(label: str, value) -> OutcomeRule:
         if set(yes) & set(no):
             raise ValueError(f"{field}.eligible: use distinct yes and no codes")
         eligible = Eligibility(_text(flag["column"], f"{field}.eligible.column"), yes, no)
-    rule = OutcomeRule(
-        _text(entry["column"], f"{field}.column"),
-        at_most,
-        minimum,
-        _text(entry["unit"], f"{field}.unit"),
-        _text(entry["definition"], f"{field}.definition"),
-        eligible,
-    )
+    if "answers" in entry:
+        rule = _answer_rule(column, definition, entry["answers"], f"{field}.answers", eligible)
+    else:
+        at_most = _threshold(entry["at_most"], f"{field}.at_most")
+        minimum = _threshold(entry["minimum"], f"{field}.minimum") if "minimum" in entry else None
+        if minimum is not None and minimum > at_most:
+            raise ValueError(f"{field}: use a minimum at or below at_most")
+        rule = OutcomeRule(column, at_most, minimum, _text(entry["unit"], f"{field}.unit"), definition, eligible)
     if len(rule.description()) > 400:
         raise ValueError(f"{field}: shorten the definition and codes to fit the 400-character report note")
     return rule
@@ -188,7 +227,7 @@ def _numeric_text(value: str, location: str) -> str:
     return text
 
 
-def _encode(rule: OutcomeRule, value_at) -> str:
+def _encode(rule: OutcomeRule | AnswerRule, value_at) -> str:
     if rule.eligible is not None:
         flag, location = value_at(rule.eligible.column)
         flag = flag.strip().casefold()
@@ -200,6 +239,14 @@ def _encode(rule: OutcomeRule, value_at) -> str:
     value, location = value_at(rule.column)
     if not value.strip():
         return ""
+    if isinstance(rule, AnswerRule):
+        code = value.strip().casefold()
+        if code not in rule.codes:
+            raise ValueError(
+                f"{location}: unlisted answer {value.strip()!r}. Correct it in the CSV or add it to "
+                "answers.yes, answers.no or answers.exclude in the vendor settings."
+            )
+        return rule.codes[code]
     text = _numeric_text(value, location)
     try:
         decimal = Decimal(text)

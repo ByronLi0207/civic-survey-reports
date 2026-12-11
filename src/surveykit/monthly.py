@@ -12,14 +12,17 @@ from .vendor import prepare_vendor_month
 
 def run_month(
     source: Path, config: Path, month: str, output: Path, *, earlier: Path | None = None,
-    confirm_comparable: bool = False, group_labels: Path | None = None,
+    confirm_comparable: bool = False, group_labels: Path | None = None, comparison_only: bool = False,
 ) -> tuple[dict[str, int], tuple[int, int, int] | None]:
     if earlier is not None and not confirm_comparable:
         raise ValueError("Use --confirm-comparable after checking the two waves' populations, outcomes, groups and methods.")
     if group_labels is not None and earlier is None:
         raise ValueError("--group-labels requires an earlier report. Add --earlier to make a comparison workbook.")
+    if comparison_only and (earlier is None or output.suffix.casefold() != ".xlsx"):
+        raise ValueError("--comparison-only requires --earlier and a new .xlsx output file.")
     if os.path.lexists(output):
-        raise ValueError(f"{output}: output directory already exists. Choose a new directory.")
+        kind = "file" if comparison_only else "directory"
+        raise ValueError(f"{output}: output {kind} already exists. Choose a new {kind}.")
 
     respondents, raw, counts = prepare_vendor_month(source, config, month)
     if raw.get("weighting") != "supplied":
@@ -48,9 +51,13 @@ def run_month(
     with tempfile.TemporaryDirectory(prefix=".survey-month-", dir=output.parent) as directory:
         stage = Path(directory) / output.name
         stage.mkdir()
-        (stage / "respondents.csv").write_bytes(respondents)
-        report = stage / "report"
+        report = stage / (month if comparison_only else "report")
         build_bundle(frame, None, settings, inputs, report, formats=frozenset({"csv"}))
+        if comparison_only:
+            compared = compare_waves(earlier, report, output, handoff=True, group_labels=group_labels)
+            return released_counts, compared
+
+        (stage / "respondents.csv").write_bytes(respondents)
         compared = None
         if earlier is not None:
             compared = compare_waves(earlier, report, stage / "comparison.xlsx", handoff=True, group_labels=group_labels)
