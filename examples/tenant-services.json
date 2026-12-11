@@ -1,0 +1,50 @@
+{
+  "title": "Tenant repairs and communication",
+  "population": "Tenant households sampled after a work order was marked closed",
+  "period": "Week of 2026-11-30",
+  "survey_source": "Simulated weekly tenant services survey export",
+  "weighting": "supplied",
+  "weights_source": "Illustrative final weights for a stratified building-block sample",
+  "domains": [
+    "service_area"
+  ],
+  "outcomes": [
+    "Repairs completed",
+    "Updates helpful"
+  ],
+  "outcome_definitions": {
+    "Repairs completed": "Share of tenant households with a valid answer that said the requested repair was completed.",
+    "Updates helpful": "Share of tenant households with a valid answer that said the work-order updates were helpful."
+  },
+  "disclosure": "precision",
+  "analysis_notes": [
+    "The export represents one weekly wave. Building blocks were sampled within service areas.",
+    "The valid base is calculated separately for each question. Missing and inapplicable answers are excluded."
+  ],
+  "outcome_answers": {
+    "Repairs completed": {
+      "yes": [
+        "1"
+      ],
+      "no": [
+        "2"
+      ],
+      "exclude": [
+        "7",
+        "9"
+      ]
+    },
+    "Updates helpful": {
+      "yes": [
+        "Helpful"
+      ],
+      "no": [
+        "Unhelpful"
+      ],
+      "exclude": [
+        "Not applicable",
+        "Declined"
+      ]
+    }
+  }
+}

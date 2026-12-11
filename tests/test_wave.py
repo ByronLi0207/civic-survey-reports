@@ -10,7 +10,8 @@ import pytest
 from openpyxl import load_workbook
 from pypdf import PdfReader
 
-from surveykit.cli import main
+from surveykit.answers import parse_answer_codes
+from surveykit.cli import main, read_respondents
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,6 +70,93 @@ def test_wave_explains_how_to_normalize_spreadsheet_values(tmp_path, capsys, wei
     assert f"respondents CSV {respondents.name!r} line 2, column {column!r}" in error
     assert fix in error
     assert not bundle.exists()
+
+
+def test_wave_decodes_declared_answers_with_distinct_valid_bases(tmp_path, capsys):
+    source = EXAMPLES / "tenant-services.csv"
+    config = EXAMPLES / "tenant-services.json"
+    output = tmp_path / "tenant-services"
+    assert main([
+        "run-wave", "--input", str(source), "--config", str(config),
+        "--formats", "xlsx,csv", "--output", str(output),
+    ]) == 0
+    assert "Precision screening kept 5 of 6 cells across 2 outcomes." in capsys.readouterr().out
+    with (output / "estimates.csv").open(newline="") as stream:
+        overall = {row["outcome"]: row for row in csv.DictReader(stream) if row["table"] == "Overall"}
+    for name, n, missing, base, yes in (
+        ("Repairs completed", 108, 12, 161.50, 82.00),
+        ("Updates helpful", 107, 13, 159.75, 77.25),
+    ):
+        row = overall[name]
+        assert int(row["n"]) == n
+        assert int(row["n_missing"]) == missing
+        assert float(row["weighted_base"]) == pytest.approx(base)
+        assert float(row["estimate"]) == pytest.approx(yes / base)
+    assert (output / "crosstabs.xlsx").is_file()
+
+
+@pytest.mark.parametrize(("updates", "n_updates"), [(" ", 0), ("1.0", 1)])
+def test_coded_wave_keeps_one_unicode_answer_and_unmapped_outcome_behavior(tmp_path, capsys, updates, n_updates):
+    source = spreadsheet_copy(
+        tmp_path / "tenant-single.csv",
+        "Stratum,PSU,base_weight,Final Weight,service_area,Repairs completed,Updates helpful\n"
+        f'A,001,"1,250.50",987,02 - Côte Terrace, CAFÉ OK ,{updates}\n',
+    )
+    raw = json.loads((EXAMPLES / "tenant-services.json").read_bytes())
+    raw["outcome_answers"] = {"Repairs completed": {"yes": ["Café OK"], "no": ["No"]}}
+    config = tmp_path / "settings.json"
+    config.write_text(json.dumps(raw), encoding="utf-8")
+    answer_codes = parse_answer_codes(raw["outcome_answers"]["Repairs completed"], "Repairs completed")
+    frame = read_respondents(
+        source.read_bytes(), outcomes=raw["outcomes"], factors=("service_area",),
+        outcome_answers={"Repairs completed": answer_codes},
+    )
+    assert frame.at[0, "repairs completed"] == 1.0
+    assert frame.at[0, "base_weight"] == 1250.50
+    assert frame.at[0, "service_area"] == "02 - Côte Terrace"
+    assert frame["updates helpful"].count() == n_updates
+    if n_updates:
+        assert frame.at[0, "updates helpful"] == 1.0
+    output = tmp_path / "wave"
+    assert main([
+        "run-wave", "--input", str(source), "--config", str(config),
+        "--formats", "csv", "--output", str(output),
+    ]) == 2
+    assert "Variance estimation needs at least one stratum with two or more sampled PSUs" in capsys.readouterr().err
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(("problem", "message"), [
+    ("literal code", "line 2, column 'Repairs completed': answer code '01' is missing from outcome_answers"),
+    ("wrong key", "outcome_answers must be an object keyed by the configured outcome names"),
+    ("conflicting codes", "outcome_answers.Repairs completed.no: put each answer in only one of yes, no and exclude"),
+    ("weight format", "line 2, column 'base_weight':"),
+])
+def test_coded_wave_rejects_ambiguous_codes_and_bad_weights_before_writing(tmp_path, capsys, problem, message):
+    raw = json.loads((EXAMPLES / "tenant-services.json").read_bytes())
+    if problem == "wrong key":
+        raw["outcome_answers"]["repairs completed"] = raw["outcome_answers"].pop("Repairs completed")
+    if problem == "conflicting codes":
+        raw["outcome_answers"]["Repairs completed"] = {"yes": ["Café OK"], "no": [" CAFÉ OK "]}
+    config = tmp_path / "settings.json"
+    config.write_text(json.dumps(raw), encoding="utf-8")
+    repair = "01" if problem == "literal code" else "1"
+    weight = '"1,25"' if problem == "weight format" else "1.25"
+    source = spreadsheet_copy(
+        tmp_path / "tenant-check.csv",
+        "Stratum,PSU,base_weight,service_area,Repairs completed,Updates helpful\n"
+        f"A,001,{weight},02 - Côte Terrace,{repair},Helpful\n",
+    )
+    output = tmp_path / "wave"
+    assert main([
+        "run-wave", "--input", str(source), "--config", str(config),
+        "--formats", "csv", "--output", str(output),
+    ]) == 2
+    error = capsys.readouterr().err
+    assert message in error
+    if problem == "weight format":
+        assert "write 1.25 for a decimal comma of 1,25" in error
+    assert not output.exists()
 
 
 def test_wave_calibrates_all_records_and_checks_each_outcome_with_its_own_valid_base(tmp_path, capsys):

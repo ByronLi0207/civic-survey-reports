@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from .answers import parse_answer_codes, parse_codes
 from .cli import (
     DESIGN_FIELDS,
     GROUPED_NUMBER,
@@ -34,7 +35,8 @@ DECIMAL_COMMA_NUMBER = re.compile(
 )
 DECIMAL_COMMA_TRANSLATION = str.maketrans(",", ".", " \u00a0\u202f")
 VENDOR_DELIMITERS = {"comma": ",", "semicolon": ";"}
-MONTH_DAY_DATE = re.compile(r"([0-9]{1,2})([/-])([0-9]{1,2})\2[0-9]{4}")
+MONTH_DAY_DATE = re.compile(r"[0-9]{1,2}([/-])[0-9]{1,2}\1[0-9]{4}(?:[ \t]+[0-9]{1,2}:.*)?")
+SPREADSHEET_TIMES = ("%H:%M", "%H:%M:%S", "%I:%M %p", "%I:%M:%S %p")
 VENDOR_HEADER_ALIASES = {
     "date": {"date_column", "survey_date", "interview_date", "response_date"},
     "stratum": {"strata", "sample_stratum", "sampling_stratum"},
@@ -137,15 +139,6 @@ def _text(value, field: str) -> str:
     return value.strip()
 
 
-def _codes(values, field: str) -> tuple[str, ...]:
-    if not isinstance(values, list) or not values:
-        raise ValueError(f"{field}: list one or more answer codes")
-    codes = tuple(_text(value, field).casefold() for value in values)
-    if len(set(codes)) != len(codes):
-        raise ValueError(f"{field}: list each answer code once")
-    return codes
-
-
 def _threshold(value, field: str) -> Decimal:
     if type(value) in (int, float):
         decimal = Decimal(str(value))
@@ -155,18 +148,11 @@ def _threshold(value, field: str) -> Decimal:
 
 
 def _answer_rule(column: str, definition: str, value, field: str, eligible: Eligibility | None) -> AnswerRule:
-    groups = _object(value, field, ("yes", "no"), ("exclude",))
-    codes = {}
-    choices = {}
-    for group, result in (("yes", "1"), ("no", "0"), ("exclude", "")):
-        values = groups.get(group, [])
-        if group == "exclude" and values == []:
-            continue
-        normalized = _codes(values, f"{field}.{group}")
-        if codes.keys() & set(normalized):
-            raise ValueError(f"{field}.{group}: put each answer in only one of yes, no and exclude")
-        codes.update(dict.fromkeys(normalized, result))
-        choices[group] = ", ".join(json.dumps(option.strip(), ensure_ascii=False) for option in values)
+    codes = parse_answer_codes(value, field)
+    choices = {
+        group: ", ".join(json.dumps(option.strip(), ensure_ascii=False) for option in values)
+        for group, values in value.items() if values
+    }
 
     note = (
         f"{definition} Count {choices['yes']} as yes (1) and {choices['no']} as no (0). "
@@ -192,7 +178,7 @@ def _outcome_rule(label: str, value) -> OutcomeRule | AnswerRule:
     eligible = None
     if "eligible" in entry:
         flag = _object(entry["eligible"], f"{field}.eligible", ("column", "yes", "no"))
-        yes, no = (_codes(flag[key], f"{field}.eligible.{key}") for key in ("yes", "no"))
+        yes, no = (parse_codes(flag[key], f"{field}.eligible.{key}") for key in ("yes", "no"))
         if set(yes) & set(no):
             raise ValueError(f"{field}.eligible: use distinct yes and no codes")
         eligible = Eligibility(_text(flag["column"], f"{field}.eligible.column"), yes, no)
@@ -211,7 +197,10 @@ def _outcome_rule(label: str, value) -> OutcomeRule | AnswerRule:
 
 def _vendor_settings(config: Path, period: str):
     raw = json.loads(config.read_bytes(), object_pairs_hook=_unique_settings_object)
-    _object(raw, "vendor settings", ("date_column", "columns", "outcomes", "report"), ("date_order", "delimiter", "decimal"))
+    _object(
+        raw, "vendor settings", ("date_column", "columns", "outcomes", "report"),
+        ("date_order", "delimiter", "decimal", "export_format"),
+    )
     date_column = _text(raw["date_column"], "date_column")
     date_order = raw.get("date_order", "mdy")
     if date_order not in ("mdy", "dmy"):
@@ -222,6 +211,9 @@ def _vendor_settings(config: Path, period: str):
     decimal = raw.get("decimal", "point")
     if decimal not in ("point", "comma"):
         raise ValueError("decimal: use point or comma for the decimal mark")
+    export_format = raw.get("export_format", "flat")
+    if export_format not in ("flat", "qualtrics"):
+        raise ValueError("export_format: use flat or qualtrics for the CSV header layout")
     columns = {
         key: _text(value, f"columns.{key}") for key, value in _object(raw["columns"], "columns").items()
     }
@@ -254,7 +246,7 @@ def _vendor_settings(config: Path, period: str):
         outcomes=labels,
         outcome_definitions={label: rule.description() for label, rule in rules.items()},
     )
-    return date_column, date_order, delimiter, decimal, columns, required, rules, report
+    return date_column, date_order, delimiter, decimal, export_format, columns, required, rules, report
 
 
 def _infer_date_order(values: dict[str, int], filename: str, column: str) -> tuple[str, str]:
@@ -300,13 +292,13 @@ def _infer_date_order(values: dict[str, int], filename: str, column: str) -> tup
 
 def init_vendor_config(
     source: Path, *, date_order: str | None, outcome: str | None, answers: dict[str, list[str]],
-    domain: str | None = None, delimiter: str = "comma", decimal: str = "point",
+    domain: str | None = None, delimiter: str = "comma", decimal: str = "point", export_format: str = "flat",
 ) -> tuple[dict, dict[str, list[str]], list[str]]:
     """Draft vendor settings and list the original values in each export column."""
     filename = f"vendor CSV {source.name!r}"
     line, header, rows = read_csv(
         source.read_bytes(), filename, allow_empty_tail=True, skip_blank_rows=True,
-        delimiter=VENDOR_DELIMITERS[delimiter],
+        delimiter=VENDOR_DELIMITERS[delimiter], qualtrics_headers=export_format == "qualtrics",
     )
     location = f"{filename} line {line}"
     folded = {}
@@ -325,6 +317,8 @@ def init_vendor_config(
         if role in folded:
             roles[role] = folded[role]
             continue
+        if role == "date" and export_format == "qualtrics":
+            aliases = aliases | {"enddate"}
         matches = [name for name in header if normalized[name] in aliases | {role}]
         if len(matches) == 1:
             roles[role] = matches[0]
@@ -432,6 +426,8 @@ def init_vendor_config(
         settings["delimiter"] = delimiter
     if decimal != "point":
         settings["decimal"] = decimal
+    if export_format != "flat":
+        settings["export_format"] = export_format
     return settings, inventory, notes
 
 
@@ -443,7 +439,10 @@ def _survey_date(value: str, location: str, *, date_order: str, require_day: boo
         except ValueError:
             pass
     order = "%m/%d" if date_order == "mdy" else "%d/%m"
-    patterns = ("%Y/%m/%d", order + "/%Y", order.replace("/", "-") + "-%Y")
+    numeric_dates = (order + "/%Y", order.replace("/", "-") + "-%Y")
+    patterns = ("%Y/%m/%d", *numeric_dates)
+    if ":" in text:
+        patterns += tuple(f"{day} {clock}" for day in numeric_dates for clock in SPREADSHEET_TIMES)
     if not require_day:
         patterns = ("%Y-%m", "%m/%Y", *patterns)
     for pattern in patterns:
@@ -455,6 +454,7 @@ def _survey_date(value: str, location: str, *, date_order: str, require_day: boo
     date_type = "date with a day for weekly reports" if require_day else "date"
     raise ValueError(
         f"{location}: use a valid {date_type} such as YYYY-MM-DD or {example} with date_order={date_order}. "
+        "A numeric date can include a time such as 4:05 PM or 16:05:00. "
         "If the export has a two-digit year, re-export the date column with a four-digit year."
     )
 
@@ -517,14 +517,15 @@ def _prepare_vendor_wave(
     source: Path, config: Path, period: VendorPeriod,
 ) -> tuple[bytes, dict, dict[str, int], str]:
     try:
-        date_column, date_order, delimiter, decimal, columns, required, rules, report = _vendor_settings(config, period.label)
+        settings = _vendor_settings(config, period.label)
     except (ValueError, OSError) as error:
         raise ValueError(f"vendor settings {config.name!r}: {error}") from error
+    date_column, date_order, delimiter, decimal, export_format, columns, required, rules, report = settings
 
     filename = f"vendor CSV {source.name!r}"
     header_line, header, rows = read_csv(
         source.read_bytes(), filename, fold_columns=True, allow_empty_tail=True, skip_blank_rows=True,
-        delimiter=VENDOR_DELIMITERS[delimiter],
+        delimiter=VENDOR_DELIMITERS[delimiter], qualtrics_headers=export_format == "qualtrics",
     )
     sources = [date_column, *columns.values()]
     for rule in rules.values():

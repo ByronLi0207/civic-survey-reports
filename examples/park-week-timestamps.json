@@ -1,0 +1,42 @@
+{
+  "date_column": "survey_date",
+  "columns": {
+    "stratum": "sample_stratum",
+    "psu": "sample_block_id",
+    "base_weight": "final_household_weight",
+    "ward": "ward_code",
+    "household_id": "household_id"
+  },
+  "outcomes": {
+    "Satisfied with park cleanliness": {
+      "column": "park_cleanliness_rating",
+      "answers": {
+        "yes": [
+          "Very satisfied",
+          "Somewhat satisfied"
+        ],
+        "no": [
+          "Neither satisfied nor dissatisfied",
+          "Somewhat dissatisfied",
+          "Very dissatisfied"
+        ],
+        "exclude": [
+          "Not applicable",
+          "Don't know"
+        ]
+      },
+      "definition": "How satisfied are households with park cleanliness?"
+    }
+  },
+  "report": {
+    "title": "Park cleanliness weekly",
+    "population": "Households in the municipal park service area",
+    "survey_source": "Simulated probability sample of households by sampled block",
+    "weighting": "supplied",
+    "weights_source": "Simulated final household weights",
+    "domains": [
+      "ward"
+    ],
+    "disclosure": "precision"
+  }
+}

@@ -94,6 +94,25 @@ See output/wave/manifest.json for the file list.
 
 List the binary columns in `outcomes` in the settings file. Calibration uses the whole sample once. Each estimate uses the nonblank responses for its outcome. The crosstabs, workbook and CSV include every outcome. The board brief uses the first outcome.
 
+### Read coded tenant service answers
+
+In `run-wave`, key `outcome_answers` by the configured outcome name and list
+`yes`, `no` and optional `exclude` codes as strings. Codes ignore case and
+surrounding spaces. Blank answers stay missing, and an unlisted code stops the import.
+
+```sh
+uv run --locked --python 3.13 civic-survey run-wave \
+  --input examples/tenant-services.csv --config examples/tenant-services.json \
+  --formats xlsx,csv --output output/tenant-services
+```
+
+```text
+Precision screening kept 5 of 6 cells across 2 outcomes.
+Open output/tenant-services/crosstabs.xlsx to review the estimates.
+Public sharing requires a separate disclosure review.
+See output/tenant-services/manifest.json for the file list.
+```
+
 ## Compare two survey waves
 
 From the repository root, run the preparation and `run-wave` commands below to
@@ -321,6 +340,40 @@ Classify the answers for 'Park_Cleanliness_Rating' with --yes, --no and, if need
 
 The output CSV uses UTF-8 with a BOM. If Excel would convert a code such as `02`
 to a number, import the code column as Text. [Excel import settings](https://support.microsoft.com/en-us/excel/data-import-and-analysis-options-in-excel)
+
+### Report a Qualtrics export by gallery
+
+Pass `--export-format qualtrics` to `init-config` or set `"export_format": "qualtrics"`
+in the vendor JSON. The import maps the first-record field IDs and checks the
+two metadata records before counting responses, including when a question spans lines.
+
+```sh
+uv run --locked --python 3.13 civic-survey run-week \
+  --input examples/museum-qualtrics.csv --config examples/museum-week.json \
+  --week-of 2026-11-30 --output output/museum-week
+```
+
+```text
+Satisfied with the gallery visit had 180 valid responses in 2026-11-30 through 2026-12-06.
+Wrote output/museum-week/respondents.csv and the report in output/museum-week/report.
+```
+
+### Report spreadsheet timestamps
+
+Numeric dates can include a 12-hour time such as `11/30/2026 4:05 PM` or a
+24-hour time such as `11/30/2026 16:05:00`. The report uses the written date,
+with `date_order` specifying the order of the month and day.
+
+```sh
+uv run --locked --python 3.13 civic-survey run-week \
+  --input examples/park-week-timestamps.csv --config examples/park-week-timestamps.json \
+  --week-of 2026-11-30 --output output/park-cleanliness-week
+```
+
+```text
+Satisfied with park cleanliness had 120 valid responses in 2026-11-30 through 2026-12-06.
+Wrote output/park-cleanliness-week/respondents.csv and the report in output/park-cleanliness-week/report.
+```
 
 ### Read semicolon exports and decimal commas
 

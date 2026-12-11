@@ -1,11 +1,12 @@
 import csv
 import io
 import json
+from pathlib import Path
 
 import pytest
 
 from surveykit.cli import main
-from surveykit.vendor import prepare_vendor_month
+from surveykit.vendor import VendorPeriod, _prepare_vendor_wave, prepare_vendor_month
 
 
 HEADER = (
@@ -312,6 +313,188 @@ def vendor_file(tmp_path, *rows):
 def read_standard_csv(content):
     with io.StringIO(content.decode("utf-8-sig"), newline="") as stream:
         return list(csv.DictReader(stream))
+
+
+def test_vendor_drafts_date_order_and_reports_week_with_spreadsheet_timestamps(tmp_path, capsys):
+    source = tmp_path / "park-visits.csv"
+    source.write_text(
+        "Date,Stratum,PSU,base_weight,Ward,Outcome\n"
+        "29/11/2026 11:59 PM,A,001,90,01,No\n"
+        "30/11/2026 12:00 AM,A,001,2,01,Yes\n"
+        "06/12/2026 23:59:59,A,002,3,01,No\n"
+        "07/12/2026 0:00,A,003,90,01,Yes\n",
+        encoding="utf-8",
+    )
+    config = tmp_path / "draft.json"
+    assert main(["init-config", "--input", str(source), "--output", str(config)]) == 0
+    assert json.loads(config.read_bytes())["date_order"] == "dmy"
+    out = tmp_path / "week"
+    assert main([
+        "run-week", "--input", str(source), "--config", str(config),
+        "--week-of", "2026-11-30", "--output", str(out),
+    ]) == 0
+    assert "Outcome had 2 valid responses" in capsys.readouterr().out
+    rows = read_standard_csv((out / "respondents.csv").read_bytes())
+    assert [(row["psu"], row["base_weight"], row["Outcome"]) for row in rows] == [
+        ("001", "2", "1"), ("002", "3", "0"),
+    ]
+
+
+def test_qualtrics_headers_stay_out_of_the_preview_and_weekly_report(tmp_path, capsys):
+    source = tmp_path / "gallery.csv"
+    fields = ["EndDate", "Stratum", "PSU", "base_weight", "Gallery", "Q1"]
+    with source.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(fields)
+        writer.writerow(["End Date", "Sample stratum", "Exit block", "Final weight", "Gallery", "Satisfied?\nChoose one."])
+        writer.writerow(json.dumps({"ImportId": field}) for field in fields)
+        writer.writerows([
+            ["2026-11-30 08:00:00", "A", "01", "2", "East Gallery", "Yes"],
+            ["2026-12-06 20:00:00", "A", "02", "3", "East Gallery", "No"],
+        ])
+    config = tmp_path / "draft.json"
+    assert main([
+        "init-config", "--input", str(source), "--export-format", "qualtrics",
+        "--domain", "Gallery", "--outcome", "Q1", "--output", str(config),
+    ]) == 0
+    draft = json.loads(config.read_bytes())
+    assert draft["export_format"] == "qualtrics"
+    assert draft["date_column"] == "EndDate"
+    assert '"Q1": ["No", "Yes"]' in capsys.readouterr().err
+    output = tmp_path / "week"
+    assert main([
+        "run-week", "--input", str(source), "--config", str(config),
+        "--week-of", "2026-11-30", "--output", str(output),
+    ]) == 0
+    assert "Q1 had 2 valid responses" in capsys.readouterr().out
+    rows = read_standard_csv((output / "respondents.csv").read_bytes())
+    assert [(row["psu"], row["Q1"]) for row in rows] == [("01", "1"), ("02", "0")]
+
+
+def test_localized_timestamp_with_one_blank_answer_prefers_exact_headers(tmp_path, capsys):
+    source = tmp_path / "park-border.csv"
+    source.write_bytes((
+        "Date;Response Date;Stratum;PSU;base_weight;Final Survey Weight;Ward;Outcome\r\n"
+        "13/12/2026 4:05:06 pm;2026-12-21;01;007;1\u202f250,50;9999;Côte Ward;\r\n"
+    ).encode("utf-8-sig"))
+    config = tmp_path / "draft.json"
+    assert main([
+        "init-config", "--input", str(source), "--delimiter", "semicolon", "--decimal", "comma",
+        "--yes", "Yes", "--no", "No", "--output", str(config),
+    ]) == 0
+    draft = json.loads(config.read_bytes())
+    assert draft["date_column"] == "Date"
+    assert draft["date_order"] == "dmy"
+    assert draft["columns"]["base_weight"] == "base_weight"
+    content, _, counts, _ = _prepare_vendor_wave(source, config, VendorPeriod.for_week("2026-12-07"))
+    assert counts == {"Outcome": 0}
+    assert read_standard_csv(content) == [
+        {"stratum": "01", "psu": "007", "base_weight": "1250.50", "ward": "Côte Ward"},
+    ]
+    output = tmp_path / "week"
+    assert main([
+        "run-week", "--input", str(source), "--config", str(config),
+        "--week-of", "2026-12-07", "--output", str(output),
+    ]) == 2
+    assert "Variance estimation needs at least one stratum with two or more sampled PSUs" in capsys.readouterr().err
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("timestamp", ["12/6/2026 13:04 PM", "2/29/2026 16:04:00", "12/6/2026 24:00:00"])
+def test_vendor_rejects_invalid_spreadsheet_timestamps_at_the_original_line(tmp_path, capsys, timestamp):
+    source = tmp_path / "bad-time.csv"
+    source.write_bytes((
+        "Date,Stratum,PSU,base_weight,Ward,Outcome,Note\r\n"
+        '2026-11-29T23:00:00-08:00,01,007,2,North Ward,Yes,"First\r\nnote"\r\n'
+        f"{timestamp},01,009,3,North Ward,No,\r\n"
+    ).encode("utf-8-sig"))
+    config = tmp_path / "draft.json"
+    assert main(["init-config", "--input", str(source), "--date-order", "mdy", "--output", str(config)]) == 0
+    output = tmp_path / "week"
+    assert main([
+        "run-week", "--input", str(source), "--config", str(config),
+        "--week-of", "2026-11-30", "--output", str(output),
+    ]) == 2
+    error = capsys.readouterr().err
+    assert "vendor CSV 'bad-time.csv' line 4, column 'Date': use a valid date" in error
+    assert not output.exists()
+
+
+def test_init_config_does_not_guess_the_date_order_from_an_ambiguous_timestamp(tmp_path, capsys):
+    source = tmp_path / "ambiguous-time.csv"
+    source.write_text(
+        "Date,Stratum,PSU,base_weight,Ward,Outcome\n03/04/2026 4:05 PM,01,007,2,North Ward,Yes\n",
+        encoding="utf-8",
+    )
+    assert main(["init-config", "--input", str(source)]) == 0
+    preview = capsys.readouterr()
+    assert json.loads(preview.out)["date_order"] == ""
+    assert "line 2, column 'Date': '03/04/2026 4:05 PM' can use either date order" in preview.err
+
+
+def test_qualtrics_one_response_checks_exact_headers_and_keeps_blank_outcomes(tmp_path, capsys):
+    source = tmp_path / "gallery-border.csv"
+    fields = [
+        "Date", "EndDate", "Response Date", "Stratum", "PSU", "base_weight", "Final Survey Weight", "Gallery", "Q1",
+    ]
+    with source.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(fields)
+        writer.writerow([*fields[:-1], "Café visit?\r\nChoose one."])
+        writer.writerow(json.dumps({"ImportId": field}) for field in fields)
+        writer.writerow(["2026-12-06", "2026-12-07", "2026-12-08", "A", "001", "1.25", "999", "Côte Gallery", ""])
+    config = tmp_path / "draft.json"
+    assert main([
+        "init-config", "--input", str(source), "--export-format", "qualtrics",
+        "--domain", "Gallery", "--outcome", "Q1", "--yes", "Yes", "--no", "No", "--output", str(config),
+    ]) == 0
+    draft = json.loads(config.read_bytes())
+    assert draft["date_column"] == "Date"
+    assert draft["columns"]["base_weight"] == "base_weight"
+    content, _, counts, _ = _prepare_vendor_wave(source, config, VendorPeriod.for_week("2026-11-30"))
+    assert counts == {"Q1": 0}
+    assert read_standard_csv(content) == [
+        {"stratum": "A", "psu": "001", "base_weight": "1.25", "gallery": "Côte Gallery"},
+    ]
+    output = tmp_path / "week"
+    assert main([
+        "run-week", "--input", str(source), "--config", str(config),
+        "--week-of", "2026-11-30", "--output", str(output),
+    ]) == 2
+    preview = capsys.readouterr()
+    assert '"Q1": [""]' in preview.err
+    assert "Variance estimation needs at least one stratum with two or more sampled PSUs" in preview.err
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(("problem", "line", "column", "message"), [
+    ("flat", 3, "EndDate", "expected a Qualtrics ImportId"),
+    ("damaged tag", 4, "Q1", "expected a Qualtrics ImportId"),
+    ("bad weight", 5, "base_weight", "enter a number"),
+])
+def test_qualtrics_fails_before_writing_with_mislabeled_or_damaged_input(
+    tmp_path, capsys, problem, line, column, message,
+):
+    source = tmp_path / "museum-intake.csv"
+    fields = ["EndDate", "stratum", "psu", "base_weight", "Gallery", "Q1"]
+    with source.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(fields)
+        if problem != "flat":
+            writer.writerow([*fields[:-1], "Gallery satisfaction\r\nSelect one."])
+            import_ids = [*fields[:-1], [] if problem == "damaged tag" else "Q1"]
+            writer.writerow(json.dumps({"ImportId": key}) for key in import_ids)
+        weight = "1,25" if problem == "bad weight" else "1"
+        writer.writerow(["2026-11-30", "A", "01", weight, "Côte Gallery", "Very satisfied"])
+        writer.writerow(["2026-12-06", "A", "02", "2", "Côte Gallery", "Very dissatisfied"])
+    config = Path(__file__).resolve().parents[1] / "examples" / "museum-week.json"
+    output = tmp_path / "week"
+    assert main([
+        "run-week", "--input", str(source), "--config", str(config),
+        "--week-of", "2026-11-30", "--output", str(output),
+    ]) == 2
+    assert f"vendor CSV 'museum-intake.csv' line {line}, column {column!r}: {message}" in capsys.readouterr().err
+    assert not output.exists()
 
 
 def test_vendor_semicolon_export_can_be_configured_and_reported(tmp_path, capsys):

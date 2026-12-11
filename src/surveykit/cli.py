@@ -22,6 +22,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .answers import parse_answer_codes
 from .disclosure import ESTIMATE_FIELDS, apply_complementary_suppression, redact_confidential_rows
 from .reports import write_reports
 from .statistics import ReliabilityRules, estimate_crosstabs, rake, table_identity, validate_approved_levels
@@ -140,9 +141,28 @@ def _check_semicolon_header(text: str, filename: str) -> None:
         return
 
 
+def _skip_qualtrics_headers(records, filename: str, line: int, fields: list[str], named_width: int) -> None:
+    hint = "Use the original three-header Qualtrics export or set export_format to flat."
+    for label in ("question text", "ImportId"):
+        record = next(records, None)
+        if record is None:
+            raise ValueError(f"{filename} line {line}: missing the Qualtrics {label} record. {hint}")
+        line, row = record
+        if not named_width <= len(row) <= len(fields) or any(value.strip() for value in row[named_width:]):
+            raise ValueError(f"{filename} line {line}: the Qualtrics {label} record must match the headers. {hint}")
+    for field, value in zip(fields[:named_width], row):
+        try:
+            metadata = json.loads(value)
+        except (ValueError, RecursionError):
+            metadata = None
+        import_id = metadata.get("ImportId") if isinstance(metadata, dict) else None
+        if not isinstance(import_id, str) or not import_id.strip():
+            raise ValueError(f"{filename} line {line}, column {field!r}: expected a Qualtrics ImportId. {hint}")
+
+
 def read_csv(
     content: bytes, filename: str, *, fold_columns: bool = False, allow_empty_tail: bool = False,
-    skip_blank_rows: bool = False, delimiter: str = ",",
+    skip_blank_rows: bool = False, delimiter: str = ",", qualtrics_headers: bool = False,
 ):
     try:
         text = content.decode("utf-8-sig")
@@ -181,6 +201,8 @@ def read_csv(
             )
         header.append(name)
         seen.add(name)
+    if qualtrics_headers:
+        _skip_qualtrics_headers(records, filename, header_line, fields, named_width)
     rows = []
     first_blank = None
     for line, row in records:
@@ -318,7 +340,7 @@ def read_margins(
 
 def read_respondents(
     content: bytes, *, outcomes: list[str] | None = None, factors=(), path: Path | None = None,
-    xlsx_labels=(), approved_fields=(),
+    xlsx_labels=(), approved_fields=(), outcome_answers: dict[str, dict[str, str]] | None = None,
 ) -> pd.DataFrame:
     filename = f"respondents CSV {path.name!r}" if path is not None else "respondents CSV"
     header_line, header, rows = read_csv(content, filename, fold_columns=outcomes is not None)
@@ -330,6 +352,7 @@ def read_respondents(
             "If 'base_weight' already exists, remove or rename the extra 'weight' column."
         )
     names = {"outcome": "outcome"} if outcomes is None else {name.casefold(): name for name in outcomes}
+    answer_codes = outcome_answers or {}
     categorical = ("stratum", "psu", *factors)
     required = {**{name: name for name in (*categorical, "base_weight")}, **names}
     indices = _column_indices(header, required, location)
@@ -359,6 +382,15 @@ def read_respondents(
             value = row[index].strip()
             if not value:
                 row[index] = math.nan
+                continue
+            if label in answer_codes:
+                decoded = answer_codes[label].get(value.casefold())
+                if decoded is None:
+                    raise ValueError(
+                        f"{location}, column {label!r}: answer code {value!r} is missing from outcome_answers. "
+                        "Check the source codebook and add it to yes, no or exclude."
+                    )
+                row[index] = float(decoded) if decoded else math.nan
                 continue
             try:
                 exact = Decimal(value)
@@ -845,6 +877,7 @@ def main(argv: list[str] | None = None) -> int:
     initializer.add_argument("--date-order", choices=("mdy", "dmy"), help="order for numeric dates")
     initializer.add_argument("--delimiter", choices=("comma", "semicolon"), default="comma", help="CSV field separator")
     initializer.add_argument("--decimal", choices=("point", "comma"), default="point", help="mark in vendor numbers")
+    initializer.add_argument("--export-format", choices=("flat", "qualtrics"), default="flat", help="vendor CSV header layout")
     initializer.add_argument("--domain", help="source header for the report breakdown (defaults to a detected ward)")
     initializer.add_argument("--outcome", help="source column to report (defaults to a header named outcome, if present)")
     initializer.add_argument("--yes", action="append", help="answer code to count as yes (repeat for each code)")
@@ -899,7 +932,7 @@ def main(argv: list[str] | None = None) -> int:
             answers = {key: getattr(args, key) for key in ("yes", "no", "exclude") if getattr(args, key)}
             settings, inventory, notes = init_vendor_config(
                 args.input, date_order=args.date_order, outcome=args.outcome, answers=answers, domain=args.domain,
-                delimiter=args.delimiter, decimal=args.decimal,
+                delimiter=args.delimiter, decimal=args.decimal, export_format=args.export_format,
             )
             # Redirected settings must be valid UTF-8 even if stdout uses a legacy code page.
             ascii_only = args.output is None and codecs.lookup(sys.stdout.encoding or "utf-8").name != "utf-8"
@@ -972,6 +1005,9 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("run-wave requires the outcomes setting")
             if not wave and "outcomes" in raw:
                 raise ValueError("Use run-wave with the outcomes setting")
+            if not wave and "outcome_answers" in raw:
+                raise ValueError("Use run-wave with the outcome_answers setting")
+            declared_answers = raw.pop("outcome_answers", {})
             if weighting == "raking" and args.margins is None:
                 raise ValueError("--margins is required with raking")
             if weighting == "supplied" and args.margins is not None:
@@ -989,6 +1025,12 @@ def main(argv: list[str] | None = None) -> int:
                 inputs["controls"] = fingerprint(controls)
             settings = parse_settings(raw, margins)
             metadata, domains, _, _ = settings
+            if not isinstance(declared_answers, dict) or declared_answers.keys() - set(metadata.get("outcomes", ())):
+                raise ValueError("outcome_answers must be an object keyed by the configured outcome names.")
+            outcome_answers = {
+                name: parse_answer_codes(codes, f"outcome_answers.{name}")
+                for name, codes in declared_answers.items()
+            }
             if xlsx:
                 _validate_xlsx_settings(config, args.config.name)
             factors = dict.fromkeys(margins or {})
@@ -1002,6 +1044,7 @@ def main(argv: list[str] | None = None) -> int:
                 respondents, outcomes=metadata.get("outcomes"), factors=factors,
                 path=args.input,
                 xlsx_labels=xlsx_labels, approved_fields=metadata.get("approved_levels", ()),
+                outcome_answers=outcome_answers,
             )
             inputs = {"respondents": {**fingerprint(respondents), "rows": len(frame)}, **inputs}
         manifest = build_bundle(

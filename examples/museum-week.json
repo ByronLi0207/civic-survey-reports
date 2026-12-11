@@ -1,0 +1,42 @@
+{
+  "export_format": "qualtrics",
+  "date_column": "EndDate",
+  "date_order": "mdy",
+  "columns": {
+    "stratum": "stratum",
+    "psu": "psu",
+    "base_weight": "base_weight",
+    "gallery": "Gallery"
+  },
+  "outcomes": {
+    "Satisfied with the gallery visit": {
+      "column": "Q1",
+      "answers": {
+        "yes": [
+          "Very satisfied",
+          "Somewhat satisfied"
+        ],
+        "no": [
+          "Neither satisfied nor dissatisfied",
+          "Somewhat dissatisfied",
+          "Very dissatisfied"
+        ],
+        "exclude": [
+          "Prefer not to say"
+        ]
+      },
+      "definition": "Satisfaction among gallery exit interviews with a valid rating."
+    }
+  },
+  "report": {
+    "title": "Weekly visitor satisfaction",
+    "population": "Visitor exits in the two surveyed galleries during public opening hours",
+    "survey_source": "Simulated probability sample of gallery exit blocks and visits",
+    "weighting": "supplied",
+    "weights_source": "Final visit weights from block and within-block selection with response adjustment",
+    "domains": [
+      "gallery"
+    ],
+    "disclosure": "precision"
+  }
+}
