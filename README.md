@@ -38,7 +38,7 @@ See the [report file guide](docs/details.md#read-the-report-files).
 ## More commands
 
 Use uv from the root of the clone in [Try it](#try-it). Run that example before
-checking its bundle. Commands ending in `--help` list options.
+checking its bundle.
 
 | Task | Command |
 | --- | --- |
