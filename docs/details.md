@@ -280,7 +280,7 @@ Use `report` as `--earlier` next month.
 
 ### Set up your export once
 
-Use `init-config` to save a draft monthly JSON and list every column's distinct
+Use `init-config` to save a draft vendor JSON and list every column's distinct
 values on standard error. It reports the headers it selected, prefers exact
 names over aliases, and accepts repeated `--yes`, `--no` and `--exclude` options
 to classify the selected question's answers.
@@ -318,6 +318,47 @@ Classify the answers for 'Park_Cleanliness_Rating' with --yes, --no and, if need
 
 The output CSV uses UTF-8 with a BOM. If Excel would convert a code such as `02`
 to a number, import the code column as Text. [Excel import settings](https://support.microsoft.com/en-us/excel/data-import-and-analysis-options-in-excel)
+
+### Report a week by branch
+
+Pass `--domain` the source header for the breakdown, such as `Branch` or
+`"Branch Code"`, to use it in place of the automatic ward breakdown. The
+[simulated library export](../examples/library-visits.csv) has final visit
+weights and exit interviews from randomly sampled time blocks in two branches.
+
+```sh
+uv run --locked --python 3.13 civic-survey init-config \
+  --input examples/library-visits.csv --domain Branch \
+  --outcome 'Satisfied with library service' \
+  --yes 'Very satisfied' --yes 'Somewhat satisfied' \
+  --no 'Neither satisfied nor dissatisfied' --no 'Somewhat dissatisfied' --no 'Very dissatisfied' \
+  --exclude 'Not applicable' --output output/library-draft.json
+```
+
+Set the report title, population, survey source and weight source in the draft
+once. Reuse those settings with `run-week`, which keeps the `--week-of` date
+and the next six calendar dates, including across month boundaries. The mapped
+date column needs a day on every row. A timestamp uses its written calendar date.
+
+```sh
+uv run --locked --python 3.13 civic-survey run-week \
+  --input examples/library-visits.csv --config output/library-draft.json \
+  --week-of 2026-11-30 --output output/library-week
+```
+
+```text
+Satisfied with library service had 116 valid responses in 2026-11-30 through 2026-12-06.
+Wrote output/library-week/respondents.csv and the report in output/library-week/report.
+```
+
+Open `output/library-week/report/crosstabs.xlsx` for the counts and screened
+satisfaction estimates. Valid responses exclude blanks and "Not applicable".
+
+| Group | Valid n | Weighted satisfaction | 95% confidence interval |
+| --- | ---: | ---: | ---: |
+| All respondents | 116 | 74.8% | 69.0% to 80.5% |
+| Central | 58 | 78.2% | 70.3% to 86.1% |
+| Harbor | 58 | 71.4% | 62.1% to 80.8% |
 
 ### Map vendor answer choices
 

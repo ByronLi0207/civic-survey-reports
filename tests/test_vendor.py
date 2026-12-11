@@ -54,6 +54,31 @@ def test_init_config_uses_exact_headers_and_lists_vendor_answers(tmp_path, capsy
     assert "Extra" not in rows[0]
 
 
+def test_init_config_uses_explicit_branch_header_for_report_domain(tmp_path, capsys):
+    source = tmp_path / "visits.csv"
+    source.write_text(
+        "Date,Strata,PSU,Final Weight,Branch,Branch Name,Ward Name,Ward Code,Outcome\n"
+        "2026-11-30,A,01,1,Central,Other North,North,01,Yes\n"
+        "2026-11-30,A,02,2,Harbor,Other South,South,02,No\n",
+        encoding="utf-8",
+    )
+    args = ["init-config", "--input", str(source)]
+    config = tmp_path / "visits.json"
+    assert main(args + ["--domain", "Branch", "--output", str(config)]) == 0
+    assert 'branch="Branch"' in capsys.readouterr().err
+    draft = json.loads(config.read_text(encoding="utf-8"))
+    assert draft["columns"]["branch"] == "Branch"
+    assert "ward" not in draft["columns"]
+    content, report, _ = prepare_vendor_month(source, config, "2026-11")
+    assert report["domains"] == ["branch"]
+    assert [row["branch"] for row in read_standard_csv(content)] == ["Central", "Harbor"]
+
+    assert main(args + ["--domain", "branch name"]) == 0
+    assert json.loads(capsys.readouterr().out)["columns"]["branch name"] == "Branch Name"
+    assert main(args + ["--domain", "PSU"]) == 2
+    assert "choose a categorical column that is separate from the date and design columns" in capsys.readouterr().err
+
+
 def test_init_config_keeps_ward_when_an_alias_contains_nonbreaking_space(tmp_path, capsys):
     source = tmp_path / "vendor.csv"
     source.write_bytes((

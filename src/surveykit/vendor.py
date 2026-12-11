@@ -1,4 +1,4 @@
-"""Prepare one monthly survey wave from a local vendor export."""
+"""Prepare a survey wave from a local vendor export."""
 
 from __future__ import annotations
 
@@ -7,11 +7,12 @@ import io
 import json
 import re
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from .cli import (
+    DESIGN_FIELDS,
     GROUPED_NUMBER,
     XLSX_INVALID_TEXT,
     _check_label_spacing,
@@ -36,6 +37,42 @@ VENDOR_HEADER_ALIASES = {
     "ward": {"ward_name", "ward_code"},
 }
 BINARY_ANSWERS = (("yes", "no"), ("true", "false"), ("pass", "fail"), ("1", "0"))
+
+
+@dataclass(frozen=True)
+class VendorPeriod:
+    start: date
+    week_end: date | None = None
+
+    @classmethod
+    def for_month(cls, month: str) -> VendorPeriod:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}", month):
+            raise ValueError("--month: use YYYY-MM")
+        try:
+            return cls(date.fromisoformat(month + "-01"))
+        except ValueError as error:
+            raise ValueError("--month: use a valid month in YYYY-MM format") from error
+
+    @classmethod
+    def for_week(cls, week_of: str) -> VendorPeriod:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", week_of):
+            raise ValueError("--week-of: use YYYY-MM-DD")
+        try:
+            start = date.fromisoformat(week_of)
+            return cls(start, start + timedelta(days=6))
+        except (ValueError, OverflowError) as error:
+            raise ValueError("--week-of: use a valid start date with six following days") from error
+
+    @property
+    def label(self) -> str:
+        if self.week_end is not None:
+            return f"{self.start.isoformat()} through {self.week_end.isoformat()}"
+        return self.start.isoformat()[:7]
+
+    def includes(self, when: date) -> bool:
+        if self.week_end is not None:
+            return self.start <= when <= self.week_end
+        return when.replace(day=1) == self.start
 
 
 @dataclass(frozen=True)
@@ -166,7 +203,7 @@ def _outcome_rule(label: str, value) -> OutcomeRule | AnswerRule:
     return rule
 
 
-def _vendor_settings(config: Path, month: str):
+def _vendor_settings(config: Path, period: str):
     raw = json.loads(config.read_bytes(), object_pairs_hook=_unique_settings_object)
     _object(raw, "vendor settings", ("date_column", "columns", "outcomes", "report"), ("date_order",))
     date_column = _text(raw["date_column"], "date_column")
@@ -201,7 +238,7 @@ def _vendor_settings(config: Path, month: str):
     if missing := required - column_names:
         raise ValueError(f"columns: add a source column for {', '.join(sorted(missing))}")
     report.update(
-        period=month,
+        period=period,
         outcomes=labels,
         outcome_definitions={label: rule.description() for label, rule in rules.items()},
     )
@@ -251,8 +288,9 @@ def _infer_date_order(values: dict[str, int], filename: str, column: str) -> tup
 
 def init_vendor_config(
     source: Path, *, date_order: str | None, outcome: str | None, answers: dict[str, list[str]],
+    domain: str | None = None,
 ) -> tuple[dict, dict[str, list[str]], list[str]]:
-    """Draft monthly settings and list the original values in each export column."""
+    """Draft vendor settings and list the original values in each export column."""
     filename = f"vendor CSV {source.name!r}"
     line, header, rows = read_csv(source.read_bytes(), filename, allow_empty_tail=True, skip_blank_rows=True)
     location = f"{filename} line {line}"
@@ -267,6 +305,8 @@ def init_vendor_config(
     roles = {}
     normalized = {name: re.sub(r"[\s_-]+", "_", name.casefold()) for name in header}
     for role, aliases in VENDOR_HEADER_ALIASES.items():
+        if role == "ward" and domain is not None:
+            continue
         if role in folded:
             roles[role] = folded[role]
             continue
@@ -298,8 +338,24 @@ def init_vendor_config(
             date_order = ""
             notes.append(f"{location}: set date_order after identifying the date column, or pass --date-order.")
     columns = {role: roles.get(role, "") for role in ("stratum", "psu", "base_weight")}
+    domains = []
     if "ward" in roles:
         columns["ward"] = roles["ward"]
+        domains.append("ward")
+    if domain is not None:
+        domain = domain.strip()
+        index = _column_indices(header, {domain: domain}, location)[domain]
+        name = header[index]
+        key = name.casefold()
+        domain_location = f"{location}, column {name!r}"
+        if key in DESIGN_FIELDS or name in (date_column, *columns.values()):
+            raise ValueError(f"{domain_location}: choose a categorical column that is separate from the date and design columns")
+        if invalid := XLSX_INVALID_TEXT.search(name):
+            raise _xlsx_text_error(domain_location, invalid[0])
+        if spreadsheet_text(name) != name:
+            raise ValueError(f"{domain_location}: rename the header to start with a letter or select another domain")
+        columns[key] = name
+        domains.append(key)
 
     if outcome is None:
         outcome = folded.get("outcome")
@@ -309,6 +365,8 @@ def init_vendor_config(
     outcomes = {}
     if outcome is not None:
         outcome_location = f"{location}, column {outcome!r}"
+        if outcome in (columns[key] for key in domains):
+            raise ValueError(f"{outcome_location}: choose a survey question that is separate from the reporting domain")
         if outcome in (date_column, *columns.values()):
             raise ValueError(f"{outcome_location}: choose a survey question for --outcome instead of a design column")
         if invalid := XLSX_INVALID_TEXT.search(outcome):
@@ -346,19 +404,19 @@ def init_vendor_config(
         "columns": columns,
         "outcomes": outcomes,
         "report": {
-            "title": "Monthly vendor survey",
+            "title": "Vendor survey",
             "population": "Population covered by the vendor survey",
             "survey_source": "Vendor survey export",
             "weighting": "supplied",
             "weights_source": "Vendor-supplied final weights",
-            "domains": ["ward"] if "ward" in columns else [],
+            "domains": domains,
             "disclosure": "precision",
         },
     }
     return settings, inventory, notes
 
 
-def _survey_date(value: str, location: str, *, date_order: str) -> date:
+def _survey_date(value: str, location: str, *, date_order: str, require_day: bool = False) -> date:
     text = value.strip()
     if re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
         try:
@@ -366,14 +424,18 @@ def _survey_date(value: str, location: str, *, date_order: str) -> date:
         except ValueError:
             pass
     order = "%m/%d" if date_order == "mdy" else "%d/%m"
-    for pattern in ("%Y-%m", "%Y/%m/%d", "%m/%Y", order + "/%Y", order.replace("/", "-") + "-%Y"):
+    patterns = ("%Y/%m/%d", order + "/%Y", order.replace("/", "-") + "-%Y")
+    if not require_day:
+        patterns = ("%Y-%m", "%m/%Y", *patterns)
+    for pattern in patterns:
         try:
             return datetime.strptime(text, pattern).date()
         except ValueError:
             continue
     example = "MM/DD/YYYY" if date_order == "mdy" else "DD/MM/YYYY"
+    date_type = "date with a day for weekly reports" if require_day else "date"
     raise ValueError(
-        f"{location}: use a valid date such as YYYY-MM-DD or {example} with date_order={date_order}. "
+        f"{location}: use a valid {date_type} such as YYYY-MM-DD or {example} with date_order={date_order}. "
         "If the export has a two-digit year, re-export the date column with a four-digit year."
     )
 
@@ -421,19 +483,15 @@ def _encode(rule: OutcomeRule | AnswerRule, value_at) -> str:
 
 def prepare_vendor_month(source: Path, config: Path, month: str) -> tuple[bytes, dict, dict[str, int]]:
     """Return a standard wave CSV, report settings and valid n by outcome."""
-    content, report, counts, _ = _prepare_vendor_month(source, config, month)
+    content, report, counts, _ = _prepare_vendor_wave(source, config, VendorPeriod.for_month(month))
     return content, report, counts
 
 
-def _prepare_vendor_month(source: Path, config: Path, month: str) -> tuple[bytes, dict, dict[str, int], str]:
-    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}", month):
-        raise ValueError("--month: use YYYY-MM")
+def _prepare_vendor_wave(
+    source: Path, config: Path, period: VendorPeriod,
+) -> tuple[bytes, dict, dict[str, int], str]:
     try:
-        target_month = date.fromisoformat(month + "-01")
-    except ValueError as error:
-        raise ValueError("--month: use a valid month in YYYY-MM format") from error
-    try:
-        date_column, date_order, columns, required, rules, report = _vendor_settings(config, month)
+        date_column, date_order, columns, required, rules, report = _vendor_settings(config, period.label)
     except (ValueError, OSError) as error:
         raise ValueError(f"vendor settings {config.name!r}: {error}") from error
 
@@ -459,8 +517,8 @@ def _prepare_vendor_month(source: Path, config: Path, month: str) -> tuple[bytes
         def value_at(name):
             return row[indices[name.casefold()]], f"{filename} line {line}, column {name!r}"
 
-        when = _survey_date(*value_at(date_column), date_order=date_order)
-        if when.replace(day=1) != target_month:
+        when = _survey_date(*value_at(date_column), date_order=date_order, require_day=period.week_end is not None)
+        if not period.includes(when):
             continue
         record = {}
         stratum = value_at(stratum_column)[0]
@@ -487,7 +545,10 @@ def _prepare_vendor_month(source: Path, config: Path, month: str) -> tuple[bytes
         data.append(record)
 
     if not data:
-        raise ValueError(f"{filename}, column {date_column!r}: no records for {month}. Check the month and date format.")
+        unit = "week" if period.week_end is not None else "month"
+        raise ValueError(
+            f"{filename}, column {date_column!r}: no records for {period.label}. Check the {unit} and date format."
+        )
     fields = [name for name in columns if name.casefold() in required or any(row[name].strip() for row in data)]
     fields.extend(label for label in rules if counts[label])
     stream = io.StringIO(newline="")

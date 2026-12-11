@@ -10,11 +10,21 @@ from openpyxl.utils.exceptions import IllegalCharacterError
 from .cli import build_bundle, fingerprint, parse_settings, read_respondents
 from .comparison import compare_waves
 from .statistics import WeightRangeError
-from .vendor import _prepare_vendor_month
+from .vendor import VendorPeriod, _prepare_vendor_wave
 
 
 def run_month(
     source: Path, config: Path, month: str, output: Path, *, earlier: Path | None = None,
+    confirm_comparable: bool = False, group_labels: Path | None = None, comparison_only: bool = False,
+) -> tuple[dict[str, int], tuple[int, int, int] | None]:
+    return run_vendor_wave(
+        source, config, VendorPeriod.for_month(month), output, earlier=earlier,
+        confirm_comparable=confirm_comparable, group_labels=group_labels, comparison_only=comparison_only,
+    )
+
+
+def run_vendor_wave(
+    source: Path, config: Path, period: VendorPeriod, output: Path, *, earlier: Path | None = None,
     confirm_comparable: bool = False, group_labels: Path | None = None, comparison_only: bool = False,
 ) -> tuple[dict[str, int], tuple[int, int, int] | None]:
     if earlier is not None and not confirm_comparable:
@@ -27,7 +37,7 @@ def run_month(
         kind = "file" if comparison_only else "directory"
         raise ValueError(f"{output}: output {kind} already exists. Choose a new {kind}.")
 
-    respondents, raw, counts, weight_location = _prepare_vendor_month(source, config, month)
+    respondents, raw, counts, weight_location = _prepare_vendor_wave(source, config, period)
     if raw.get("weighting") != "supplied":
         raise ValueError(f"{config}: set report.weighting to 'supplied' and map base_weight to the final weight column.")
     try:
@@ -51,10 +61,10 @@ def run_month(
     inputs = {"respondents": {**fingerprint(respondents), "rows": len(frame)}}
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".survey-month-", dir=output.parent) as directory:
+    with tempfile.TemporaryDirectory(prefix=".survey-wave-", dir=output.parent) as directory:
         stage = Path(directory) / output.name
         stage.mkdir()
-        report = stage / (month if comparison_only else "report")
+        report = stage / (period.label if comparison_only else "report")
         formats = frozenset({"csv"} if comparison_only else {"csv", "xlsx"})
         try:
             build_bundle(frame, None, settings, inputs, report, formats=formats)

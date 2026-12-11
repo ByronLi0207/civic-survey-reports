@@ -821,10 +821,11 @@ def main(argv: list[str] | None = None) -> int:
     comparison.add_argument("--handoff", action="store_true", help="include source and screening details in Excel")
     comparison.add_argument("--group-labels", type=Path, help="CSV of group codes and names for an Excel handoff")
     comparison.add_argument("--output", required=True, type=Path, help="new .csv or .xlsx file")
-    initializer = commands.add_parser("init-config", help="draft monthly vendor JSON and list the CSV's distinct values")
+    initializer = commands.add_parser("init-config", help="draft vendor JSON and list the CSV's distinct values")
     initializer.add_argument("--input", required=True, type=Path, help="local vendor CSV")
     initializer.add_argument("--output", type=Path, help="new settings JSON file (default: standard output)")
     initializer.add_argument("--date-order", choices=("mdy", "dmy"), help="order for numeric dates")
+    initializer.add_argument("--domain", help="source header for the report breakdown (defaults to a detected ward)")
     initializer.add_argument("--outcome", help="source column to report (defaults to a header named outcome, if present)")
     initializer.add_argument("--yes", action="append", help="answer code to count as yes (repeat for each code)")
     initializer.add_argument("--no", action="append", help="answer code to count as no (repeat for each code)")
@@ -838,6 +839,11 @@ def main(argv: list[str] | None = None) -> int:
     monthly.add_argument("--group-labels", type=Path, help="CSV of group codes and names for the comparison")
     monthly.add_argument("--comparison-only", action="store_true", help="write only the comparison workbook")
     monthly.add_argument("--output", required=True, type=Path, help="new output directory or .xlsx file with --comparison-only")
+    weekly = commands.add_parser("run-week", help="prepare and report seven days from a vendor export")
+    weekly.add_argument("--input", required=True, type=Path, help="local vendor CSV")
+    weekly.add_argument("--config", required=True, type=Path, help="reusable vendor mapping and report settings JSON")
+    weekly.add_argument("--week-of", required=True, help="first of seven included dates in YYYY-MM-DD form")
+    weekly.add_argument("--output", required=True, type=Path, help="new output directory")
     for command, help_text in (
         ("run", "run a survey wave from local CSV files"),
         ("run-wave", "report multiple binary outcomes from one survey wave"),
@@ -871,7 +877,7 @@ def main(argv: list[str] | None = None) -> int:
 
             answers = {key: getattr(args, key) for key in ("yes", "no", "exclude") if getattr(args, key)}
             settings, inventory, notes = init_vendor_config(
-                args.input, date_order=args.date_order, outcome=args.outcome, answers=answers,
+                args.input, date_order=args.date_order, outcome=args.outcome, answers=answers, domain=args.domain,
             )
             # Redirected settings must be valid UTF-8 even if stdout uses a legacy code page.
             ascii_only = args.output is None and codecs.lookup(sys.stdout.encoding or "utf-8").name != "utf-8"
@@ -895,24 +901,32 @@ def main(argv: list[str] | None = None) -> int:
                     f"{json.dumps(name, ensure_ascii=False)}: {json.dumps(values, ensure_ascii=False)}", file=sys.stderr,
                 )
             return 0
-        if args.command == "run-month":
-            from .monthly import run_month
+        if args.command in ("run-month", "run-week"):
+            from .monthly import run_month, run_vendor_wave
+            from .vendor import VendorPeriod
 
-            counts, compared = run_month(
-                args.input, args.config, args.month, args.output,
-                earlier=args.earlier, confirm_comparable=args.confirm_comparable, group_labels=args.group_labels,
-                comparison_only=args.comparison_only,
-            )
+            comparison_only = args.command == "run-month" and args.comparison_only
+            if args.command == "run-month":
+                period_label = args.month
+                counts, compared = run_month(
+                    args.input, args.config, args.month, args.output,
+                    earlier=args.earlier, confirm_comparable=args.confirm_comparable, group_labels=args.group_labels,
+                    comparison_only=comparison_only,
+                )
+            else:
+                period = VendorPeriod.for_week(args.week_of)
+                period_label = period.label
+                counts, compared = run_vendor_wave(args.input, args.config, period, args.output)
             if compared is not None:
                 paired, total, outcomes = compared
                 label = "outcome" if outcomes == 1 else "outcomes"
                 print(f"Compared {paired} of {total} cells across {outcomes} {label}.")
             elif not counts:
-                print(f"Prepared the {args.month} wave.")
+                print(f"Prepared the {period_label} wave.")
             for outcome, count in counts.items():
                 label = "response" if count == 1 else "responses"
-                _print_console(f"{outcome} had {count:,} valid {label} in {args.month}.")
-            if args.comparison_only:
+                _print_console(f"{outcome} had {count:,} valid {label} in {period_label}.")
+            if comparison_only:
                 _print_console(f"Wrote {args.output}.")
                 return 0
             if compared is not None:

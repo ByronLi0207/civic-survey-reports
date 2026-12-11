@@ -36,6 +36,46 @@ def csv_rows(path):
         return reader.fieldnames, list(reader)
 
 
+def test_vendor_week_reports_seven_dates_across_two_months(tmp_path, capsys):
+    source = tmp_path / "visits.csv"
+    source.write_text(
+        "Date,Response Date,Strata,PSU,Final Weight,Outcome\n"
+        "2026-12-07,2026-12-06,A,04,9,Yes\n"
+        "2026-12-06T23:45:00-08:00,2026-12-07,A,03,3,Yes\n"
+        "2026-11-29,2026-11-30,A,05,9,No\n"
+        "2026-11-30,2026-11-30,A,01,1,No\n"
+        "2026-12-01,2026-12-01,A,02,2,\n",
+        encoding="utf-8",
+    )
+    config = tmp_path / "visits.json"
+    assert main(["init-config", "--input", str(source), "--output", str(config)]) == 0
+    capsys.readouterr()
+    output = tmp_path / "week"
+    args = ["run-week", "--input", str(source), "--config", str(config)]
+    assert main(args + ["--week-of", "2026-11-30", "--output", str(output)]) == 0
+    period = "2026-11-30 through 2026-12-06"
+    assert f"Outcome had 2 valid responses in {period}." in capsys.readouterr().out
+    _, respondents = csv_rows(output / "respondents.csv")
+    assert [(row["psu"], row["Outcome"]) for row in respondents] == [("03", "1"), ("01", "0"), ("02", "")]
+    report = output / "report"
+    _, estimates = csv_rows(report / "estimates.csv")
+    assert estimates[0]["n"] == "2"
+    manifest = json.loads((report / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["report"]["period"] == period
+    workbook = load_workbook(report / "crosstabs.xlsx", read_only=True)
+    try:
+        assert period in workbook["Crosstabs"]["A2"].value
+    finally:
+        workbook.close()
+
+    month_only = source.read_text(encoding="utf-8").replace("2026-11-30,2026-11-30,A,01", "2026-11,2026-11-30,A,01")
+    source.write_text(month_only, encoding="utf-8")
+    bad_output = tmp_path / "month-only"
+    assert main(args + ["--week-of", "2026-11-30", "--output", str(bad_output)]) == 2
+    assert "line 5, column 'Date': use a valid date with a day for weekly reports" in capsys.readouterr().err
+    assert not bad_output.exists()
+
+
 def test_first_vendor_month_writes_crosstabs_without_an_earlier_report(tmp_path):
     output = tmp_path / "october"
     assert main(month_args(OCTOBER, "2026-10", output)) == 0
