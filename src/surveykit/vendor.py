@@ -213,7 +213,10 @@ def _survey_date(value: str, location: str, *, date_order: str) -> date:
         except ValueError:
             continue
     example = "MM/DD/YYYY" if date_order == "mdy" else "DD/MM/YYYY"
-    raise ValueError(f"{location}: use a valid date such as YYYY-MM-DD or {example}")
+    raise ValueError(
+        f"{location}: use a valid date such as YYYY-MM-DD or {example} with date_order={date_order}. "
+        "If the export has a two-digit year, re-export the date column with a four-digit year."
+    )
 
 
 def _numeric_text(value: str, location: str) -> str:
@@ -271,7 +274,7 @@ def prepare_vendor_month(source: Path, config: Path, month: str) -> tuple[bytes,
         raise ValueError(f"vendor settings {config.name!r}: {error}") from error
 
     filename = f"vendor CSV {source.name!r}"
-    header_line, header, rows = read_csv(source.read_bytes(), filename, fold_columns=True)
+    header_line, header, rows = read_csv(source.read_bytes(), filename, fold_columns=True, allow_empty_tail=True)
     sources = [date_column, *columns.values()]
     for rule in rules.values():
         sources.append(rule.column)

@@ -236,6 +236,7 @@ def test_park_text_answers_feed_the_same_workbook_in_single_file_mode(tmp_path, 
     try:
         assert workbook.sheetnames == ["Monthly summary", "Wave comparison", "Notes"]
         summary = list(workbook["Monthly summary"].values)
+        assert summary[2][0].startswith("Valid n counts answers used in the estimate.")
         overall = next(row for row in summary if row[:2] == (outcome, "All respondents"))
         assert [float(value.split()[0]) for value in overall[2:4]] == pytest.approx(rates, abs=0.051)
         assert overall[4] == pytest.approx(rates[1] - rates[0])

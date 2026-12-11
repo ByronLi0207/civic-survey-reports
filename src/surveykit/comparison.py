@@ -115,7 +115,7 @@ def _read_group_labels(path: Path) -> dict[tuple[str, str], str]:
         content = path.read_bytes()
     except FileNotFoundError as error:
         raise ValueError(f"{path}: group name file not found. Supply a CSV with field, code and name columns.") from error
-    header_line, header, rows = read_csv(content, str(path), fold_columns=True)
+    header_line, header, rows = read_csv(content, str(path), fold_columns=True, allow_empty_tail=True)
     columns = _column_indices(header, {name: name for name in ("field", "code", "name")}, f"{path} line {header_line}")
     labels = {}
     for line, record in rows:

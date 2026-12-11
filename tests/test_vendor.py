@@ -90,6 +90,34 @@ def test_vendor_csv_preserves_keys_and_recounts_each_denominator(tmp_path, setti
     assert "at or below 5 business days" in report["outcome_definitions"][RESOLVED]
 
 
+def test_vendor_csv_ignores_empty_trailing_columns(tmp_path, settings):
+    source = tmp_path / "vendor.csv"
+    source.write_bytes((
+        f"{HEADER},,\r\n"
+        "2026-11-01,01,001,12,01,0001,0,yes,5,, ,\r\n"
+        ",,,,,,,,,,,\r\n"
+        "2026-11-02,01,002,10,01,0002,,no,,,\r\n"
+    ).encode("utf-8-sig"))
+
+    content, _, counts = prepare_vendor_month(source, settings, "2026-11")
+    rows = read_standard_csv(content)
+    assert [row["Household ID"] for row in rows] == ["0001", "0002"]
+    assert [row[ON_TIME] for row in rows] == ["1", ""]
+    assert all("" not in row for row in rows)
+    assert counts == {ON_TIME: 1, RESOLVED: 1}
+
+
+def test_vendor_csv_rejects_values_under_unnamed_trailing_headers(tmp_path, settings):
+    source = tmp_path / "vendor.csv"
+    source.write_text(
+        f"{HEADER},,\n2026-11-01,01,001,12,01,0001,0,yes,5,,,unexpected\n",
+        encoding="utf-8-sig",
+    )
+
+    with pytest.raises(ValueError, match=r"line 2, column 12: name the header or clear the unnamed column"):
+        prepare_vendor_month(source, settings, "2026-11")
+
+
 def test_day_first_month_selection_and_empty_outcome(tmp_path, settings):
     raw = json.loads(settings.read_text(encoding="utf-8"))
     raw["date_order"] = "dmy"
@@ -107,6 +135,22 @@ def test_day_first_month_selection_and_empty_outcome(tmp_path, settings):
     assert RESOLVED not in rows[0]
     assert RESOLVED in report["outcomes"]
     assert counts[RESOLVED] == 0
+
+
+def test_vendor_date_error_explains_how_to_reexport_a_two_digit_year(tmp_path, settings):
+    raw = json.loads(settings.read_text(encoding="utf-8"))
+    raw["date_order"] = "dmy"
+    settings.write_text(json.dumps(raw), encoding="utf-8")
+    source = vendor_file(tmp_path, "03/11/26,01,001,12,01,0001,0,no,,")
+
+    with pytest.raises(ValueError) as caught:
+        prepare_vendor_month(source, settings, "2026-11")
+
+    message = str(caught.value)
+    assert "vendor CSV 'vendor.csv' line 2, column 'survey_date'" in message
+    assert "re-export the date column with a four-digit year" in message
+    assert "YYYY-MM-DD or DD/MM/YYYY" in message
+    assert "date_order=dmy" in message
 
 
 @pytest.mark.parametrize(
@@ -133,8 +177,13 @@ def test_vendor_row_errors_include_the_source_and_fix(tmp_path, settings, row, c
 def test_vendor_rejects_missing_source_header(tmp_path, settings):
     source = vendor_file(tmp_path, "2026-11-01,01,001,12,01,0011,0,yes,5,")
     source.write_bytes(source.read_bytes().replace(b"Filed_311_Request", b"Received_311_Request"))
-    with pytest.raises(ValueError, match=r"vendor CSV 'vendor.csv' line 1, column 'filed_311_request':.*add or rename"):
+    with pytest.raises(
+        ValueError, match=r"vendor CSV 'vendor.csv' line 1, column 'filed_311_request':.*add or rename"
+    ) as caught:
         prepare_vendor_month(source, settings, "2026-11")
+    expected, found = str(caught.value).split("Expected headers: ", 1)[1].split("Found headers: ", 1)
+    assert "'filed_311_request'" in expected and "'household_id'" in expected
+    assert "'received_311_request'" in found and "'filed_311_request'" not in found
 
 
 def test_vendor_points_to_inconsistent_eligibility_settings(tmp_path, settings):

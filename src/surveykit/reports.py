@@ -453,7 +453,8 @@ def _write_monthly_summary(workbook: Workbook, summary: MonthlySummary) -> None:
     widths = (32, 23, 29, 29, 19)
     _sheet_heading(sheet, "Monthly summary", summary.subtitle, widths)
     note = (
-        "Valid n counts nonblank answers where the source releases the count and the estimate passed screening. "
+        "Valid n counts answers used in the estimate. "
+        "The count is shown when the source releases it and the estimate passes screening. "
         "Changes are descriptive. "
     )
     note += (

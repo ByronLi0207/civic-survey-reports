@@ -119,7 +119,7 @@ def _csv_records(stream: io.StringIO, filename: str):
             yield line, row
 
 
-def read_csv(content: bytes, filename: str, *, fold_columns: bool = False):
+def read_csv(content: bytes, filename: str, *, fold_columns: bool = False, allow_empty_tail: bool = False):
     try:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError as error:
@@ -134,9 +134,13 @@ def read_csv(content: bytes, filename: str, *, fold_columns: bool = False):
     if not fields:
         raise ValueError(f"{filename} line {header_line}, column 1: missing header")
     fields = [field.strip() for field in fields]
+    named_width = len(fields)
+    if allow_empty_tail:
+        while named_width > 1 and not fields[named_width - 1]:
+            named_width -= 1
     header = []
     seen = set()
-    for index, field in enumerate(fields, 1):
+    for index, field in enumerate(fields[:named_width], 1):
         name = field.casefold() if fold_columns else field
         if not name:
             raise ValueError(f"{filename} line {header_line}, column {index}: name the header or remove the column")
@@ -153,11 +157,16 @@ def read_csv(content: bytes, filename: str, *, fold_columns: bool = False):
                 f"{filename} line {line}, column {fields[len(row)]!r}: missing field; "
                 "keep a comma-delimited field for every header"
             )
-        if len(row) > len(header):
+        if len(row) > len(fields):
             raise ValueError(
-                f"{filename} line {line}, column {len(header) + 1}: unexpected field; "
+                f"{filename} line {line}, column {len(fields) + 1}: unexpected field; "
                 'remove surplus fields and quote numbers that contain commas (for example, "1,250")'
             )
+        if len(row) > named_width:
+            for index, value in enumerate(row[named_width:], named_width + 1):
+                if value.strip():
+                    raise ValueError(f"{filename} line {line}, column {index}: name the header or clear the unnamed column")
+            row = row[:named_width]
         rows.append((line, row))
     if not rows:
         raise ValueError(f"{filename} contains no data rows")
@@ -173,7 +182,12 @@ def _column_indices(header, required, location: str) -> dict[str, int]:
             continue
         matches = [index for index, field in enumerate(header) if field.casefold() == name.casefold()]
         if not matches:
-            raise ValueError(f"{location}, column {label!r}: missing required column; add or rename a header")
+            expected = ", ".join(map(repr, required.values()))
+            found = ", ".join(map(repr, header))
+            raise ValueError(
+                f"{location}, column {label!r}: missing required column; add or rename a header. "
+                f"Expected headers: {expected}. Found headers: {found}."
+            )
         if len(matches) != 1 or matches[0] in claimed:
             raise ValueError(
                 f"{location}, column {label!r}: ambiguous header; use distinct column names and exact spelling "

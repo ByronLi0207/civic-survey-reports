@@ -326,6 +326,19 @@ def test_handoff_keeps_confidential_reasons_and_counts_redacted(tmp_path):
         workbook.close()
 
 
+def test_handoff_accepts_group_lookup_with_excel_padding(waves, tmp_path):
+    lookup = tmp_path / "ward-names.csv"
+    lookup.write_bytes("Field,Code,Name,\r\nward,01,Cedar Heights,\r\n,,,\r\n".encode("utf-8-sig"))
+    output = tmp_path / "handoff.xlsx"
+
+    assert main([*compare_args(waves, output), "--group-labels", str(lookup)]) == 0
+    workbook = load_workbook(output)
+    try:
+        assert "01 - Cedar Heights" in [cell.value for cell in workbook["Monthly summary"]["B"]]
+    finally:
+        workbook.close()
+
+
 @pytest.mark.parametrize(("data", "location", "cause"), [
     ("field,code\nward,01\n", "line 1, column 'name'", "add or rename a header"),
     ("field,code,name\nward,01,Maple Ridge\nWARD,01,Maple Ridge\n", "line 3, column 'code'", "only one name"),

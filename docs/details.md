@@ -279,15 +279,16 @@ Use `report` as `--earlier` next month.
 
 ### Set up your export once
 
-- Save the vendor export as a local comma-delimited UTF-8 CSV. Headers can differ
-  in case and have surrounding spaces. The command skips empty rows and keeps
-  the month named by `--month`. Use ISO dates or dates such as `11/07/2026`.
-  Set `date_order` to `dmy` for day-first dates.
+- Save the vendor export as a local comma-delimited UTF-8 CSV, with or without a
+  BOM. Empty rows and fully blank trailing columns are skipped. Use four-digit
+  years in ISO dates or dates such as `11/07/2026`. Set `date_order` to `dmy` for
+  day-first dates. The command keeps the month named by `--month`.
 - In `columns`, map `stratum`, `psu`, `base_weight` and your reporting domains
-  to their source headers. Add keys such as `household_id` to carry them through
-  as text. Use supplied final weights and record their source and units in
-  `report.weights_source`. Write quoted thousands values such as `"1,250"` and
-  use a decimal point.
+  to their source headers. Case and surrounding spaces are ignored. If a vendor
+  renames a header, update the mapped source name in the settings. Add keys such
+  as `household_id` to carry them through as text. Use supplied final weights
+  and record their source and units in `report.weights_source`. Write quoted
+  thousands values such as `"1,250"` and use a decimal point.
 - In `outcomes`, give each outcome a label, source `column`, `at_most` cutoff,
   `unit` and `definition`. A value at or below the cutoff becomes `1`. A higher
   value becomes `0`. Use `minimum` to reject impossible values. The optional
@@ -356,9 +357,10 @@ lists, denominator, settings and input file.
 ### Add names and reasons to an existing comparison
 
 If you already have two report folders, use `compare-waves` with `--group-labels`.
-The CSV has `field,code,name` columns. Use the reporting field and the original
-code, including any leading zeros. Codes without a match keep their original
-labels. Use `--handoff` on its own to include notes and reasons with no lookup.
+The UTF-8 CSV has `field,code,name` columns and may have fully blank trailing columns.
+Use the reporting field and the original code, including any leading zeros.
+Codes without a match keep their original labels. Use `--handoff` on its own to
+include notes and reasons with no lookup.
 
 ```sh
 uv run --locked --python 3.13 civic-survey compare-waves \
