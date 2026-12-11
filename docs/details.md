@@ -7,6 +7,8 @@ and [check the report bundle](../deliverables/runbook.md#3-verify-before-circula
 A report bundle is the folder that holds the exported files. The
 [NHANES example](case-nhanes-insurance.md#prepare-the-nhanes-inputs) shows how to
 estimate the share without health insurance by age.
+Another worked case, [California schools](case-california-schools.md#prepare-the-input),
+estimates the share of schools that met their growth target by school type.
 
 ## Hide rates that can be worked out from other cells
 
