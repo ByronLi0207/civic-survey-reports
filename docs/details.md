@@ -9,6 +9,7 @@ A report bundle is the folder that holds the exported files. The
 estimate the share without health insurance by age.
 Another worked case, [California schools](case-california-schools.md#prepare-the-input),
 estimates the share of schools that met their growth target by school type.
+The [Puget Sound travel case](case-psrc-vehicles.md) estimates the share of households with no vehicles by county.
 
 ## Hide rates that can be worked out from other cells
 

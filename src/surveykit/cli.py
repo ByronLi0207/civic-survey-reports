@@ -557,6 +557,11 @@ def _write_analyst_diagnostics(path: Path, payload: dict) -> os.stat_result:
             stage.unlink(missing_ok=True)
 
 
+def _require_new_output(output: Path) -> None:
+    if os.path.lexists(output):
+        raise ValueError(f"output directory already exists at {str(output)!r}. Pass --output with a new path.")
+
+
 def build_bundle(
     frame: pd.DataFrame,
     margins: dict | None,
@@ -707,8 +712,7 @@ def build_bundle(
         (bundle / "manifest.json").write_text(
             json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8"
         )
-        if os.path.lexists(output):
-            raise ValueError("output directory already exists; choose a new directory")
+        _require_new_output(output)
         diagnostics_stat = None
         if analyst_diagnostics is not None and diagnostics is not None:
             diagnostics_stat = _write_analyst_diagnostics(analyst_diagnostics, diagnostics)
@@ -817,8 +821,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Wrote {args.output / 'comparison.xlsx'}.")
             print(f"Wrote {args.output / 'respondents.csv'} and the report in {args.output / 'report'}.")
             return 0
-        if os.path.lexists(args.output):
-            raise ValueError("output directory already exists; choose a new directory")
+        _require_new_output(args.output)
         if args.command == "demo":
             from .sources import load_demo
 

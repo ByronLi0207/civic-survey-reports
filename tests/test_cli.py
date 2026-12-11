@@ -352,7 +352,9 @@ def test_existing_output_and_bad_config_are_safe(tmp_path, capsys):
     prior = existing / "prior"
     prior.write_text("keep this")
     assert call_custom(existing) == 2
-    assert "output directory already exists" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert f"output directory already exists at {str(existing)!r}" in error
+    assert "Pass --output with a new path." in error
     assert prior.read_text() == "keep this"
 
     config = tmp_path / "report.json"
