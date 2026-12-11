@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from openpyxl import load_workbook
 from pypdf import PdfReader
+from reportlab.pdfgen.canvas import Canvas
 
 from surveykit.cli import main
 from surveykit.reports import HTML_STYLES, write_reports
@@ -65,6 +66,41 @@ def _update_artifact_hash(bundle, filename):
     entry = next(item for item in manifest["artifacts"] if item["file"] == filename)
     entry.update(sha256=hashlib.sha256(content).hexdigest(), bytes=len(content))
     path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_verifier_joins_sorted_workbook_by_cell_id_and_checks_reasons(bundle):
+    path = bundle / "crosstabs.xlsx"
+    workbook = load_workbook(path)
+    sheet = workbook["Crosstabs"]
+    rows = list(sheet.values)[4:]
+    for number, row in enumerate(reversed(rows), 5):
+        for column, value in enumerate(row, 1):
+            sheet.cell(number, column).value = value
+    workbook.save(path)
+    _update_artifact_hash(bundle, path.name)
+    check = _verify(bundle)
+    assert check.returncode == 0, check.stderr
+
+    withheld = next(number for number in range(5, sheet.max_row + 1) if sheet.cell(number, 13).value == "Suppressed")
+    sheet.cell(withheld, 14).value = "Incorrect reason"
+    workbook.save(path)
+    workbook.close()
+    _update_artifact_hash(bundle, path.name)
+    check = _verify(bundle)
+    assert check.returncode == 1
+    assert "Workbook and CSV labels, statuses or reasons differ" in check.stderr
+
+
+def test_verifier_detects_a_rehashed_board_with_the_wrong_headline(bundle):
+    path = bundle / "board-summary.pdf"
+    fake = Canvas(str(path), invariant=1)
+    fake.drawString(50, 500, "Overall estimate 99.9%")
+    fake.showPage()
+    fake.save()
+    _update_artifact_hash(bundle, path.name)
+    check = _verify(bundle)
+    assert check.returncode == 1
+    assert "Board summary and CSV headline or subgroup counts differ" in check.stderr
 
 
 @pytest.mark.parametrize("formats", ["xlsx,csv", "csv", "xlsx", "pdf", "html", "csv,pdf", "csv,html"])

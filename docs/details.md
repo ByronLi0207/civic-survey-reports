@@ -9,7 +9,7 @@ See the runbook to [use approved final weights](../deliverables/runbook.md#use-a
 Start with the [single-outcome example](../README.md#try-it). Run this
 version from the repository root with the same simulated data.
 
-Use `precision` for internal review. The overall rate and the main service area's rate and weighted bases together reveal the withheld small area's rate (32.50%). With the same inputs, `--config examples/report-complementary.json --output output/quarter-complementary` also withholds the main area's rate and keeps 5 of 11 cells.
+Use `precision` for internal review. The overall rate and the main service area's rate and weighted bases together reveal the withheld small area's rate (32.50%). The complementary policy also withholds the main area's rate.
 
 ```sh
 uv run --locked --python 3.13 civic-survey run \
@@ -26,7 +26,7 @@ See output/quarter-complementary/manifest.json for the file list.
 
 ## Prepare a confidential export
 
-To prepare a confidential export, use complementary suppression and an approved list of groups. This example leaves out counts, weighted bases and detailed reasons. Have the release owner review any bundle against prior releases and other available information before sharing it. [Disclosure guidance](../deliverables/runbook.md#precision-and-disclosure)
+Use the [confidential release settings and review steps](../deliverables/runbook.md#prepare-a-confidential-export) before sharing this report.
 
 ```sh
 uv run --locked --python 3.13 civic-survey run \
@@ -161,7 +161,7 @@ calculated before rounding.
 
 ## Prepare the input files
 
-The respondent CSV has one row per person. Include the design columns and the columns used in the report.
+Follow the [survey file requirements](../deliverables/runbook.md#1-prepare-the-survey-files). Here are the design and report columns in the example respondent CSV.
 
 ```csv
 stratum,psu,base_weight,age_group,sex,outcome,service_area
@@ -171,13 +171,7 @@ S1,P2,83,18-39,Female,,Main service area
 S1,P2,86,40+,Male,1,Main service area
 ```
 
-The margins CSV uses `factor,level,target` with a positive target for each level of each weighting factor. Every factor must add up to the same population total. [Example margins](../examples/margins.csv)
-
-Use UTF-8 CSVs. Write decimal fractions with a point and quote numbers that contain thousands commas. Named extra columns are allowed. Leave missing outcomes blank and fill in design and required category fields. Match category labels exactly across files, including spaces. If labels differ only in surrounding spaces, use one spelling for the same group or give distinct groups distinct names.
-
-Code each outcome as `0`, `1` or blank. Recode rating scales, refusals and don't-know answers before running the tool. Record how these choices affect the denominator.
-
-The settings file names the report, lists the groups to tabulate and sets the screening policy. See [examples/report.json](../examples/report.json) for the full settings.
+Use the [example margins](../examples/margins.csv) and [report settings](../examples/report.json) as templates.
 
 ## Read the report files
 
@@ -214,7 +208,7 @@ See output/service-area-tables/manifest.json for the file list.
 - Raking uses iterative proportional fitting to match categorical population totals. The workbook shows the starting, target and achieved totals for each level and summarizes weight adjustments. The supplied-final-weights option keeps approved weights as given.
 - Taylor linearization estimates sampling variance for a stratified, clustered design and accounts for calibration when raking. Each subgroup calculation retains the full design. The 95% t-Wald intervals describe individual estimates. Formal subgroup comparisons need a separate contrast.
 - Use the confidence intervals only for probability samples. Weights and design columns alone cannot establish sampling error for an open-link or other volunteer survey. [AAPOR disclosure standards](https://aapor.org/standards-and-ethics/disclosure-standards/)
-- Screening withholds imprecise or unavailable estimates. Set `"disclosure": "complementary"` to check whether displayed weighted rates and bases reveal withheld rates through exact linear combinations. The confidential export also omits support counts and detailed reasons. Review linked releases, other available information and nonlinear inference before sharing. [Runbook disclosure guidance](../deliverables/runbook.md#precision-and-disclosure)
+- Review the [screening policies and disclosure limits](../deliverables/runbook.md#precision-and-disclosure) before sharing estimates.
 - The variance calculation assumes first-stage sampling with replacement and treats control totals as fixed. Use a design method that supports finite population corrections, replicate weights or other outcome types when needed. [R survey](https://cran.r-project.org/package=survey)
 - Weighting adjusts the sample composition on the supplied margins. Assess coverage and nonresponse bias separately.
 

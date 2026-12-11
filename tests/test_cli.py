@@ -1,14 +1,10 @@
 import csv
-import hashlib
 import json
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 from openpyxl import load_workbook
 from pypdf import PdfReader
-from reportlab.pdfgen.canvas import Canvas
 
 from surveykit.cli import main
 
@@ -44,7 +40,15 @@ def test_custom_input_emits_complete_linked_bundle(tmp_path):
         "board-summary.pdf", "board-summary.html", "crosstabs.pdf", "crosstabs.html", "crosstabs.xlsx", "estimates.csv",
     }
     assert len(PdfReader(path / "board-summary.pdf").pages) == 1
-    assert load_workbook(path / "crosstabs.xlsx", read_only=True).sheetnames
+    workbook = load_workbook(path / "crosstabs.xlsx", read_only=True)
+    try:
+        assert any(
+            "The maximum untrimmed interval width in percentage points is 30." in details
+            for topic, details in workbook["Notes"].values
+            if topic == "Analysis note"
+        )
+    finally:
+        workbook.close()
     with (path / "estimates.csv").open(newline="") as stream:
         rows = list(csv.DictReader(stream))
     assert rows[0]["table"] == "Overall"
@@ -69,20 +73,6 @@ def test_run_explains_screening_and_separate_disclosure_review(tmp_path, capsys,
         "Public sharing requires a separate disclosure review.",
         f"See {bundle / 'manifest.json'} for the file list.",
     ]
-
-
-def test_workbook_reports_screening_width_in_percentage_points(tmp_path):
-    bundle = tmp_path / "quarter"
-    assert call_custom(bundle) == 0
-    workbook = load_workbook(bundle / "crosstabs.xlsx", read_only=True)
-    try:
-        assert any(
-            "The maximum untrimmed interval width in percentage points is 30." in details
-            for topic, details in workbook["Notes"].values
-            if topic == "Analysis note"
-        )
-    finally:
-        workbook.close()
 
 
 def test_run_identifies_unsupported_title_and_leaves_no_partial_reports(tmp_path, capsys):
@@ -483,58 +473,3 @@ def test_supplied_approved_weights_are_preserved_and_require_no_controls(tmp_pat
 
     assert call_custom(tmp_path / "margins-conflict", config=config) == 2
     assert "--margins is only used with raking" in capsys.readouterr().err
-
-
-def sync_artifact_hash(bundle, filename):
-    content = (bundle / filename).read_bytes()
-    path = bundle / "manifest.json"
-    manifest = json.loads(path.read_text())
-    item = next(item for item in manifest["artifacts"] if item["file"] == filename)
-    item.update(bytes=len(content), sha256=hashlib.sha256(content).hexdigest())
-    path.write_text(json.dumps(manifest))
-
-
-def verify_bundle(bundle):
-    script = EXAMPLES.parent / "scripts" / "verify_bundle.py"
-    return subprocess.run(
-        [sys.executable, str(script), str(bundle)], capture_output=True, text=True, check=False,
-    )
-
-
-def test_verifier_joins_sorted_workbook_by_cell_id_and_checks_reasons(tmp_path):
-    bundle = tmp_path / "quarter"
-    assert call_custom(bundle) == 0
-    workbook_path = bundle / "crosstabs.xlsx"
-    workbook = load_workbook(workbook_path)
-    sheet = workbook["Crosstabs"]
-    rows = list(sheet.values)[4:]
-    for number, row in enumerate(reversed(rows), 5):
-        for column, value in enumerate(row, 1):
-            sheet.cell(number, column).value = value
-    workbook.save(workbook_path)
-    sync_artifact_hash(bundle, workbook_path.name)
-    check = verify_bundle(bundle)
-    assert check.returncode == 0, check.stderr
-
-    withheld = next(number for number in range(5, sheet.max_row + 1) if sheet.cell(number, 13).value == "Suppressed")
-    sheet.cell(withheld, 14).value = "Incorrect reason"
-    workbook.save(workbook_path)
-    workbook.close()
-    sync_artifact_hash(bundle, workbook_path.name)
-    check = verify_bundle(bundle)
-    assert check.returncode == 1
-    assert "Workbook and CSV labels, statuses or reasons differ" in check.stderr
-
-
-def test_verifier_detects_a_rehashed_board_with_the_wrong_headline(tmp_path):
-    bundle = tmp_path / "quarter"
-    assert call_custom(bundle) == 0
-    path = bundle / "board-summary.pdf"
-    fake = Canvas(str(path), invariant=1)
-    fake.drawString(50, 500, "Overall estimate 99.9%")
-    fake.showPage()
-    fake.save()
-    sync_artifact_hash(bundle, path.name)
-    check = verify_bundle(bundle)
-    assert check.returncode == 1
-    assert "Board summary and CSV headline or subgroup counts differ" in check.stderr
