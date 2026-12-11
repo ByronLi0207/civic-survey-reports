@@ -139,7 +139,7 @@ def test_compare_workbook_preserves_numeric_intervals_and_literal_ids(waves, tmp
     assert main(compare_args(waves, output)) == 0
     workbook = load_workbook(output)
     try:
-        assert workbook.sheetnames == ["Wave comparison", "Notes"]
+        assert workbook.sheetnames == ["Monthly summary", "Wave comparison", "Notes"]
         sheet = workbook["Wave comparison"]
         assert [cell.value for cell in sheet[4]] == WORKBOOK_HEADERS
         assert sheet.freeze_panes.endswith("5")
@@ -183,9 +183,10 @@ def test_compare_workbook_preserves_numeric_intervals_and_literal_ids(waves, tmp
         workbook.close()
 
 
-def test_monthly_summary_is_a_copyable_first_sheet(waves, tmp_path, capsys):
+@pytest.mark.parametrize("legacy_flag", [[], ["--monthly-summary"]])
+def test_monthly_summary_is_a_copyable_first_sheet(waves, tmp_path, capsys, legacy_flag):
     output = tmp_path / "comparison.xlsx"
-    assert main([*compare_args(waves, output), "--monthly-summary"]) == 0
+    assert main([*compare_args(waves, output), *legacy_flag]) == 0
     summary, location = capsys.readouterr().out.splitlines()
     assert summary == "Compared 4 of 10 cells across 2 outcomes."
     assert Path(location.removeprefix("Wrote ").removesuffix(".")) == output
@@ -227,7 +228,7 @@ def test_monthly_summary_is_a_copyable_first_sheet(waves, tmp_path, capsys):
 def test_monthly_summary_keeps_tables_with_the_same_group_keys_distinct(tmp_path):
     waves = (write_wave(tmp_path, "earlier", extra_table=True), write_wave(tmp_path, "later", extra_table=True))
     output = tmp_path / "comparison.xlsx"
-    assert main([*compare_args(waves, output), "--monthly-summary"]) == 0
+    assert main(compare_args(waves, output)) == 0
     workbook = load_workbook(output)
     try:
         groups = [row[1] for row in workbook.active.iter_rows(min_row=7, values_only=True) if row[0] == WAIT]
@@ -249,7 +250,7 @@ def test_monthly_summary_identifies_wave_settings_when_they_differ(waves, tmp_pa
         metadata["report"]["population"] = earlier_population
     manifest.write_text(json.dumps(metadata), encoding="utf-8")
     output = tmp_path / "comparison.xlsx"
-    assert main([*compare_args(waves, output), "--monthly-summary"]) == 0
+    assert main(compare_args(waves, output)) == 0
     workbook = load_workbook(output)
     try:
         assert "90% earlier, 95% later" in workbook.active["A2"].value
@@ -282,7 +283,7 @@ def test_monthly_summary_respects_confidential_and_older_wave_counts(tmp_path):
             writer.writerow(header)
             writer.writerows(rows)
     output = tmp_path / "comparison.xlsx"
-    assert main([*compare_args(waves, output), "--monthly-summary"]) == 0
+    assert main(compare_args(waves, output)) == 0
     workbook = load_workbook(output)
     try:
         row = next(row for row in workbook.active.iter_rows(min_row=7, values_only=True) if row[:2] == (WAIT, "01"))
@@ -304,7 +305,7 @@ def test_monthly_summary_reads_published_counts_with_file_line_errors(waves, tmp
         writer.writerow([])
         writer.writerows(rows)
     output = tmp_path / "comparison.xlsx"
-    result = main([*compare_args(waves, output), "--monthly-summary"])
+    result = main(compare_args(waves, output))
     if value == "1,250":
         assert result == 0
         workbook = load_workbook(output)
@@ -320,7 +321,7 @@ def test_monthly_summary_reads_published_counts_with_file_line_errors(waves, tmp
         assert not output.exists()
 
 
-def test_monthly_summary_requires_an_excel_output(waves, tmp_path, capsys):
+def test_legacy_monthly_summary_flag_requires_an_excel_output(waves, tmp_path, capsys):
     output = tmp_path / "comparison.csv"
     assert main([*compare_args(waves, output), "--monthly-summary"]) == 2
     assert "--monthly-summary requires an .xlsx output" in capsys.readouterr().err

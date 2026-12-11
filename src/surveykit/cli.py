@@ -735,9 +735,8 @@ def main(argv: list[str] | None = None) -> int:
         "--confirm-comparable", action="store_true", required=True,
         help="confirm that the populations, outcomes, groups and methods are comparable",
     )
-    comparison.add_argument(
-        "--monthly-summary", action="store_true", help="put a five-column summary first in the Excel workbook",
-    )
+    # Accept the former option in saved commands. Excel always includes the summary.
+    comparison.add_argument("--monthly-summary", action="store_true", help=argparse.SUPPRESS)
     comparison.add_argument("--output", required=True, type=Path, help="new .csv or .xlsx file")
     for command, help_text in (
         ("run", "run a survey wave from local CSV files"),

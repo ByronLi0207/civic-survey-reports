@@ -129,19 +129,18 @@ absent. Use a design-based contrast for inference on the change.
 Follow the [boarding interview setup](#compare-two-survey-waves) to create
 `output/boarding/report-10` and `output/boarding/report-11`.
 
-Use `compare-waves --monthly-summary` with an `.xlsx` output to put a five-column
-table on the first sheet. Copy the table with its population and notes for an
-internal report. The wave columns show the estimate, confidence interval and
-valid response count when the estimate passed screening and the source report
-released the count. The change is descriptive. The filterable Wave comparison
-sheet keeps group keys as text and includes the original cell IDs and screening
-statuses. Notes lists source reports and each wave's settings. Omit
-`--monthly-summary` to export only Wave comparison and Notes.
+An `.xlsx` comparison opens with `Monthly summary`, a five-column table. Copy
+the table with its population and notes for an internal report. The wave columns
+show the estimate, confidence interval and valid response count when the
+estimate passed screening and the source report released the count. The change
+is descriptive. The filterable `Wave comparison` sheet keeps group keys as text
+and includes the original cell IDs and screening statuses. `Notes` lists source
+reports and each wave's settings.
 
 ```sh
 uv run --locked --python 3.13 civic-survey compare-waves \
   --earlier output/boarding/report-10 --later output/boarding/report-11 \
-  --confirm-comparable --monthly-summary --output output/boarding/comparison.xlsx
+  --confirm-comparable --output output/boarding/comparison.xlsx
 ```
 
 ```text

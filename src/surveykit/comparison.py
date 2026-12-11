@@ -161,7 +161,7 @@ def _read_cells(
     return cells
 
 
-def _read_wave(bundle: Path, *, xlsx: bool, monthly_summary: bool) -> Wave:
+def _read_wave(bundle: Path, *, xlsx: bool) -> Wave:
     path = bundle / "manifest.json"
     try:
         manifest = json.loads(path.read_bytes())
@@ -213,14 +213,14 @@ def _read_wave(bundle: Path, *, xlsx: bool, monthly_summary: bool) -> Wave:
     estimates = bundle / "estimates.csv"
     cells = _read_cells(
         estimates, outcomes, multi=multi, tables=tables, xlsx=xlsx,
-        include_counts=monthly_summary and profile == "standard",
+        include_counts=xlsx and profile == "standard",
     )
     if Counter(cell.status for cell in cells.values()) != counts or any(
         (outcome, OVERALL_CELL_ID) not in cells for outcome in outcomes
     ):
         raise ValueError(f"{estimates}: cells do not match {path}. Use both files from the same wave export.")
     source = population = ""
-    if monthly_summary:
+    if xlsx:
         software = manifest.get("software")
         version = software.get("version") if isinstance(software, dict) else None
         version_label = f"version {version}" if isinstance(version, str) and version else "version unknown"
@@ -271,8 +271,8 @@ def compare_waves(earlier: Path, later: Path, output: Path, *, monthly_summary: 
         raise ValueError(f"{output}: --monthly-summary requires an .xlsx output.")
     if os.path.lexists(output):
         raise ValueError(f"{output}: output file already exists. Choose a new file.")
-    first = _read_wave(earlier, xlsx=xlsx, monthly_summary=monthly_summary)
-    second = _read_wave(later, xlsx=xlsx, monthly_summary=monthly_summary)
+    first = _read_wave(earlier, xlsx=xlsx)
+    second = _read_wave(later, xlsx=xlsx)
     order = {outcome: index for index, outcome in enumerate(dict.fromkeys((*first.outcomes, *second.outcomes)))}
     cells = second.cells | first.cells
     keys = sorted(cells, key=lambda key: (
@@ -280,7 +280,7 @@ def compare_waves(earlier: Path, later: Path, output: Path, *, monthly_summary: 
     ))
     rows = []
     summary_rows = []
-    show_table = monthly_summary and len({cell.table for key, cell in cells.items() if key[1] != OVERALL_CELL_ID}) > 1
+    show_table = xlsx and len({cell.table for key, cell in cells.items() if key[1] != OVERALL_CELL_ID}) > 1
     paired = 0
     for key in keys:
         outcome, cell_id = key
@@ -297,7 +297,7 @@ def compare_waves(earlier: Path, later: Path, output: Path, *, monthly_summary: 
             *(two.display() if two is not None else NOT_IN_WAVE),
             change, cell_id,
         ))
-        if monthly_summary:
+        if xlsx:
             group = cell.group
             if cell_id != OVERALL_CELL_ID and (show_table or group == cells[outcome, OVERALL_CELL_ID].group):
                 group = f"{cell.table}\n{group}"
@@ -306,7 +306,7 @@ def compare_waves(earlier: Path, later: Path, output: Path, *, monthly_summary: 
 
     summary = None
     sources = ""
-    if monthly_summary:
+    if xlsx:
         first_header, second_header = f"Earlier wave\n{first.period}", f"Later wave\n{second.period}"
         _validate_excel_text(first_header, f"{earlier / 'manifest.json'}, field 'report.period'")
         _validate_excel_text(second_header, f"{later / 'manifest.json'}, field 'report.period'")

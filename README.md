@@ -49,6 +49,7 @@ checking its bundle.
 | [Estimate uninsured rates by age](docs/case-nhanes-insurance.md#prepare-the-nhanes-inputs) | Download two CDC files (3 MB), prepare them, then run `civic-survey run` (steps in the case page) |
 
 The [usage guide](docs/details.md) links to full commands and their output.
+For a monthly handoff, [make a comparison workbook](docs/details.md#make-a-monthly-comparison-workbook).
 
 ## Input
 
@@ -71,6 +72,6 @@ bash scripts/ci.sh
 
 MIT license.
 
-The survey source is CDC's 2024 Behavioral Risk Factor Surveillance System (BRFSS). The controls come from the U.S. Census Bureau's Vintage 2024 population estimates. CDC asks for attribution to BRFSS and describes federal data as generally public domain. Census provides attribution guidance for its public statistics. [CDC release](https://www.cdc.gov/brfss/annual_data/annual_2024.html) · [Census release](https://www.census.gov/newsroom/press-kits/2025/2024-population-estimates-characteristics.html) · [Reuse terms](docs/data-sources.md#retrieval-and-reuse)
+The survey source is CDC's 2024 Behavioral Risk Factor Surveillance System (BRFSS). The controls come from the U.S. Census Bureau's Vintage 2024 population estimates. CDC asks for attribution to BRFSS and describes federal data as generally public domain. Census provides attribution guidance for its public statistics. See the [CDC release](https://www.cdc.gov/brfss/annual_data/annual_2024.html), the [Census release](https://www.census.gov/newsroom/press-kits/2025/2024-population-estimates-characteristics.html) and the [reuse terms](docs/data-sources.md#retrieval-and-reuse).
 
 Developed with AI coding assistants under the author's direction.

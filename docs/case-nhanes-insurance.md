@@ -11,8 +11,8 @@ Download the two SAS transport files.
 
 ```sh
 mkdir -p output/nhanes-insurance
-curl -fLo output/nhanes-insurance/DEMO_L.xpt https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/DEMO_L.xpt
-curl -fLo output/nhanes-insurance/HIQ_L.xpt https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/HIQ_L.xpt
+curl -fLo output/nhanes-insurance/DEMO_L.xpt 'https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/DEMO_L.xpt?download=1'
+curl -fLo output/nhanes-insurance/HIQ_L.xpt 'https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/HIQ_L.xpt?download=1'
 ```
 
 Save this as `output/nhanes-insurance/prepare-nhanes.py`. Use the published interview weight without raking. Keep refusals, unknown answers and missing answers in the design with a blank outcome. Pandas comes with the tool.
