@@ -90,7 +90,7 @@ Verified bundle quarter: six artifacts, 11 cells, one-page board summary.
 
 ## Precision and disclosure
 
-The [precision screening method](../docs/statistical-method.md#precision-screening) gives the standard thresholds and other checks. To set thresholds in the report settings, use `min_n`, `min_effective_n`, `min_degrees_of_freedom` and `max_ci_width` (a proportion) in the JSON `reliability` object.
+The tool's default thresholds and other checks are documented in the [precision screening method](../docs/statistical-method.md#precision-screening). For an NCHS release, apply the agency's proportion standards separately. To set thresholds in the report settings, use `min_n`, `min_effective_n`, `min_degrees_of_freedom` and `max_ci_width` (a proportion) in the JSON `reliability` object.
 
 Set `"disclosure": "complementary"` to check for [exact recovery of withheld rates](../docs/statistical-method.md#complementary-suppression) within a bundle. Place higher-priority tables earlier in `domains`.
 

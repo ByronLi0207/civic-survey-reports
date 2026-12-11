@@ -1,7 +1,7 @@
 # Households with no vehicles in Puget Sound
 
 A transit planner wants to know what share of households have no vehicle, overall and by county.
-The Puget Sound Regional Council (PSRC) drew a random sample of addresses across four counties. This example uses 2,772 households interviewed from March to June 2025. [Survey guide](https://www.psrc.org/depts/data/website_data/hts/index.html)
+The Puget Sound Regional Council (PSRC) drew a random sample of addresses across four counties. This example uses data from 2,772 households that completed the survey from March to June 2025. [Survey guide](https://www.psrc.org/depts/data/website_data/hts/index.html)
 The households table is public, with no use constraints listed. Credit PSRC. [Source metadata](https://www.arcgis.com/sharing/rest/content/items/7482a3f923894de687ee184256e72013/info/metadata/metadata.xml?format=default&output=html)
 
 ## Prepare the input

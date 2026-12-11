@@ -65,11 +65,15 @@ Thresholds can be configured in the report settings.
 
 Kish effective sample size is $(\sum_{i\in A}w_i)^2/\sum_{i\in A}w_i^2$. It measures
 the concentration of weights within the cell. Clustering and stratification
-are reflected separately in the design-based standard error. The 30/30/8
-and width thresholds are informed by the
-[NCHS proportion presentation standards](https://stacks.cdc.gov/view/cdc/47786).
-This workflow uses different variance diagnostics and confidence intervals
-from that standard.
+are reflected separately in the design-based standard error.
+
+A `publishable` cell has passed this tool's screen. The screen uses the
+unbounded t-Wald interval width and has no relative-width check. For complex
+surveys, the NCHS standards use design-effect-based effective sample sizes and
+Korn–Graubard intervals. They can suppress a proportion when its interval is
+wider than 5 percentage points and the width exceeds 130% of the estimate.
+Rare outcomes can pass this tool's screen and still require suppression under
+the NCHS standards. [NCHS proportion presentation standards](https://stacks.cdc.gov/view/cdc/47786)
 
 ## Supplied final weights
 
