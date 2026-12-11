@@ -53,7 +53,8 @@ read_wave <- function(path, csv_output) {
     if (any(bad)) problem(starts[rows[which(bad)[1L]]], fields[field], fix)
   }
   for (field in c("stratum", "psu", "ward")) {
-    validate(!nzchar(trimws(data[[field]])), field, "enter the original code")
+    data[[field]] <- trimws(data[[field]])
+    validate(!nzchar(data[[field]]), field, "enter the original code")
   }
   if (csv_output) {
     ward <- trimws(data$ward, whitespace = "[\\h\\v]")

@@ -118,6 +118,44 @@ def test_transit_intervals_match_full_design_taylor_scores(rscript, waves, tmp_p
 
 
 @pytest.mark.parametrize(
+    "column, split_ward",
+    [
+        pytest.param("psu", False, id="psu"),
+        pytest.param("stratum", False, id="stratum"),
+        pytest.param("Ward", False, id="single-ward-row"),
+        pytest.param("Ward", True, id="split-ward"),
+    ],
+)
+def test_transit_intervals_trim_design_codes(rscript, waves, tmp_path, column, split_ward):
+    baseline = tmp_path / "baseline.csv"
+    result = invoke(rscript, waves, baseline)
+    assert result.returncode == 0, result.stderr
+
+    padded_waves = waves if split_ward else waves[1:]
+    for wave in padded_waves:
+        with wave.open(encoding="utf-8", newline="") as stream:
+            header, *rows = csv.reader(stream)
+        index = header.index(column)
+        if split_ward:
+            ward_rows = [row for row in rows if row[index] == "02"]
+            for row in ward_rows[::2]:
+                row[index] += " "
+        elif column == "Ward":
+            rows[1][index] += " "
+        else:
+            rows[1][index] = " " + rows[1][index]
+        with wave.open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.writer(stream, quoting=csv.QUOTE_ALL)
+            writer.writerow(header)
+            writer.writerows(rows)
+
+    output = tmp_path / "padded.csv"
+    result = invoke(rscript, waves, output)
+    assert result.returncode == 0, result.stderr
+    assert output.read_bytes() == baseline.read_bytes()
+
+
+@pytest.mark.parametrize(
     "row, column, repair",
     [
         ('01,shift,"1,05",01,1', "base_weight", "enter a positive final rider-trip weight"),
