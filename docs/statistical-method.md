@@ -77,16 +77,36 @@ The supplied-weight mode keeps the final weights as given and applies the same s
 
 ## Complementary suppression
 
-Custom runs require an explicit disclosure choice. Precision screening identifies unsupported estimates and can display totals and overlapping cells that reveal a withheld rate by differencing.
+Choose a `disclosure` setting for custom runs. The `precision` setting hides
+rates that fail the reliability checks.
 
-The optional complementary policy works with a weighted numerator for each report cell. A rate that passed screening and its displayed weighted denominator expose their product. Each cell numerator is the sum of weighted outcomes for its valid respondents, so overlapping cells define linear equations in those weighted outcomes. The check builds exact overlap counts for the cell membership vectors. It accepts release cells greedily in report order and withholds a candidate when adding its equation would determine a primary suppressed numerator. All aggregate formats use the same resulting release decisions.
+A rate times its weighted base gives the weighted count of yes answers. The
+weighted base is the sum of the weights for all valid answers in the cell.
+Readers can sometimes work out hidden counts from overlapping groups. If a
+total covers two groups, subtracting one group's weighted count from the
+total gives the other group's count.
 
-The order determines which cells take priority. The check covers exact linear recovery from rates and bases in one bundle. Review linked releases, side information, outcome bounds and what uncertainty statistics reveal separately when working with confidential data. [Statistics Canada guidance on tabular disclosure](https://www150.statcan.gc.ca/n1/pub/12-539-x/steps-etapes/4058325-eng.htm)
+With `complementary`, the tool checks rates that pass precision screening in
+report order. It hides a rate if showing it with the rates it has already
+cleared would reveal a weighted count hidden by precision screening. All
+report formats hide the same rates.
+
+The check covers exact recovery by adding, subtracting or scaling weighted
+counts from a single report. For confidential data, also review what readers
+could infer from related reports, outside information, limits on possible
+answers and the uncertainty measures shown. [Statistics Canada guidance on tabular disclosure](https://www150.statcan.gc.ca/n1/pub/12-539-x/steps-etapes/4058325-eng.htm)
 
 ## Independent reference
 
-The regression tests compare against R 4.5.2 with survey 4.5. They check
-individual raking weights and, for 36 cells across four scenarios, the
+We checked the Washington demo against the R `survey` package and reproduced
+CDC's published Washington prevalence using CDC's final weights.
+
+## For maintainers
+
+### Test reference values
+
+The test reference values were generated with R 4.5.2 and `survey` 4.5. The tests
+check individual raking weights and, for 36 cells across four scenarios, the
 weighted denominator, point estimate, standard error, degrees of freedom and
 margin of error. The reference scenarios are a plain weighted design, a
 raked design, a design using the singleton-average policy, and a raked design
@@ -109,11 +129,14 @@ installed.
 Rscript --vanilla tests/fixtures/regenerate-r-survey.R
 ```
 
-With the official Washington inputs already cached, the optional full-run
-reference checks the 2024 analysis against R survey and the published CDC
-estimate without network access. The
-[Washington CI job](../.github/workflows/ci.yml) shows the pinned Ubuntu
-reference environment.
+### Washington reference check
+
+The manual Washington job runs on Ubuntu with R 4.3.3 and `survey` 4.2-1. It
+checks the input hashes and compares the 2024 analysis with the R results. See the
+[Washington CI job](../.github/workflows/ci.yml).
+
+With both official inputs in the local cache, run the numeric checks without
+network access.
 
 ```sh
 uv run --offline --locked --python 3.13 python tests/reference/check_washington.py --cache .survey-cache
@@ -122,5 +145,6 @@ uv run --offline --locked --python 3.13 python tests/reference/check_washington.
 The release check compares all 60 Washington cells on valid sample size
 and design degrees of freedom. It requires relative weight differences
 and absolute prevalence and standard-error differences below 1e-9.
-Prevalence and standard errors are on the 0-to-1 scale. The command prints the
-R comparison and the CDC benchmark in a table.
+Prevalence and standard errors are on the 0-to-1 scale. The check also compares
+the estimate using CDC's final weights with the published CDC result. The
+command prints both checks in a table. [CDC reference rows](../tests/reference/washington-cdc-reference.json)

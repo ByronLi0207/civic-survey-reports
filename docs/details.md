@@ -2,14 +2,27 @@
 
 Start with the [synthetic example](../README.md#try-it) or use the [analyst runbook](../deliverables/runbook.md) for your own survey.
 
-See the runbook to [use approved final weights](../deliverables/runbook.md#use-approved-final-weights) or [check a report bundle](../deliverables/runbook.md#3-verify-before-circulating). The [NHANES example](case-nhanes-insurance.md#prepare-the-nhanes-inputs) shows how to estimate the share without health insurance by age.
+The runbook shows how to [use approved final weights](../deliverables/runbook.md#use-approved-final-weights)
+and [check the report bundle](../deliverables/runbook.md#3-verify-before-circulating).
+A report bundle is the folder that holds the exported files. The
+[NHANES example](case-nhanes-insurance.md#prepare-the-nhanes-inputs) shows how to
+estimate the share without health insurance by age.
 
 ## Hide rates that can be worked out from other cells
 
 Start with the [single-outcome example](../README.md#try-it). Run this
 version from the repository root with the same simulated data.
 
-Use `precision` for internal review. The overall rate and the main service area's rate and weighted bases together reveal the withheld small area's rate (32.50%). The complementary policy also withholds the main area's rate.
+For internal review, use `"disclosure": "precision"` in the report settings.
+It hides rates that fail the reliability checks. A weighted base is the sum of
+the weights for all valid answers in a group.
+
+In this example, multiply the overall and main service area rates by their
+weighted bases to get the weighted counts of yes answers. Subtract the main
+area's count and base from the overall count and base. Divide the remaining
+count by the remaining base to get the small area's hidden rate (32.50%). The
+example below sets `"disclosure": "complementary"` to hide the main area's rate
+as well.
 
 ```sh
 uv run --locked --python 3.13 civic-survey run \
@@ -84,12 +97,13 @@ From the repository root, run the preparation and `run-wave` commands below to
 create `output/boarding/report-10` and `output/boarding/report-11` for both
 comparison formats.
 
-For other surveys, keep each `run-wave` or `run` bundle's original
-`manifest.json` and `estimates.csv` together. The command accepts format 4 and 5
-bundles. Check that the waves cover comparable populations, outcome definitions,
-group boundaries and methods before passing `--confirm-comparable`. Keep outcome
-labels and raw group keys consistent. For `run`, the report title is the
-outcome label.
+For other surveys, keep the original `manifest.json` and `estimates.csv` together
+in each report folder from `run-wave` or `run`. The `format_version` field in
+`manifest.json` must be `4` or `5`.
+
+Check that the waves cover comparable populations, outcome definitions, group
+boundaries and methods before passing `--confirm-comparable`. Keep outcome labels
+and raw group keys consistent. For `run`, the report title is the outcome label.
 
 The [synthetic boarding interviews](../examples/boarding-interviews.csv) have
 240 rows across October and November 2026. Wards are sampled separately using

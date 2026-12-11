@@ -37,13 +37,13 @@ See the [report file guide](docs/details.md#read-the-report-files).
 
 ## More commands
 
-Use uv from the root of the clone in [Try it](#try-it). Run that example before
-checking its bundle.
+Run the commands below from the repository folder you cloned in [Try it](#try-it).
+Use that example to create the report folder before running the check.
 
 | Task | Command |
 | --- | --- |
 | [Report several outcomes](docs/details.md#report-several-outcomes-in-one-wave) | `uv run --locked --python 3.13 civic-survey run-wave --input examples/wave.csv --margins examples/wave-margins.csv --config examples/wave.json --output output/wave` |
-| [Check the example bundle](deliverables/runbook.md#3-verify-before-circulating) | `uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter` |
+| [Check the example report folder](deliverables/runbook.md#3-verify-before-circulating) | `uv run --locked --python 3.13 python scripts/verify_bundle.py output/quarter` |
 | [Compare two waves](docs/details.md#compare-two-survey-waves) | Prepare two monthly reports from `examples/boarding-interviews.csv`, then run `civic-survey compare-waves` (three steps in the guide) |
 | [Rebuild the Washington report](docs/details.md#run-the-public-case-study) | `uv run --locked --python 3.13 civic-survey demo` |
 | [Estimate uninsured rates by age](docs/case-nhanes-insurance.md#prepare-the-nhanes-inputs) | Download two CDC files (3 MB), prepare them, then run `civic-survey run` (steps in the case page) |

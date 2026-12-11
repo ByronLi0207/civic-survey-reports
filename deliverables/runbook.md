@@ -7,7 +7,7 @@ Use `run` for one binary question and `run-wave` for several questions from the 
 | File | Required contents |
 | --- | --- |
 | Respondents CSV | `stratum` and `psu` as text identifiers, `base_weight` as a positive numeric weight, and each outcome as 0, 1 or an empty field. Name the outcome column `outcome` for `run`. Include a column for each control and reporting dimension. Use one row per sampled record and preserve the nested design. |
-| Controls CSV | For raking, provide `factor,level,target`. Supply one row for each level of each control with a positive target. Every control factor's totals must add to the same population total. Category values are case-sensitive. |
+| Controls CSV | Raking adjusts survey weights to match known population totals for each category. Provide `factor,level,target`. Give each control category one row with a positive target. Each control's targets must add up to the same population total. Category values are case-sensitive. |
 | Report settings JSON | Supply `title`, `population`, `period`, `survey_source` and an explicit `disclosure` choice. Set `margins_source` for raking. Optional settings include `weighting`, `weights_source`, `domains`, `chart_table`, `lonely_psu`, `reliability`, `release_profile`, `analysis_notes`, and `board_note`. |
 
 Use UTF-8 CSVs with a header. Write decimal fractions with a point and quote numbers with thousands separators, such as `"1,250"`. Named unused columns can stay in the files. For `run`, match the factor names in the settings and controls. Fill in design and required category fields. Give missing categorical labels an explicit level when you intend to include them. Match category labels exactly across files, including spaces. If labels differ only in surrounding spaces, use one spelling for the same group or give distinct groups distinct names. Each cluster ID is nested within its stratum, so repeated PSU labels in different strata are allowed.
@@ -30,12 +30,14 @@ Set `chart_table` to a requested column name or crossed array in the same factor
 | Operation | Maximum size |
 | --- | --- |
 | Reporting | 500 requested cells including the aggregate and empty Cartesian cells. The number of cells multiplied by the number of design records must be at most 100 million. |
-| Calibration variance | 256 projection columns and 10 million matrix elements. The matrix has one row per record and one column for the intercept plus one per nonreference level of each control. |
-| Complementary suppression | When the check is needed, 256 nonempty cells and 32 million cell-by-record memberships. Count all design records when estimating the product. |
+| Uncertainty estimates with raked weights | Start at 1 and add one less than the number of categories for each control. The total must be at most 256. Multiply the total by the number of records in the respondent CSV, including records with blank answers. The result must be at most 10 million. |
+| Complementary suppression | This check hides rates that would let readers work out a withheld rate. If screening keeps some rates for a question and withholds others, count the report rows with at least one valid answer. The limit is 256 such rows. Multiply that count by all records in the respondent CSV, including records with blank answers. The result must be at most 32 million. |
 
 ## 2. Produce a new bundle
 
-Follow the [README example](../README.md#try-it) from the repository root. Swap in the paths to the new wave's inputs and choose a directory that does not yet exist. The standard manifest lists the report files and records the software version, ordered reporting tables, selected chart, effective settings and input checksums. The workbook and CSV share stable IDs derived from the raw columns and category values.
+Follow the [README example](../README.md#try-it) from the repository root. Use the new wave's input paths. Choose an output folder that does not yet exist. That folder is the report bundle.
+
+In a standard report, `manifest.json` lists the report files, the software version, the settings used and fingerprints that identify the input files. Each estimate row has the same ID in the workbook's hidden `Cell ID` column and the `cell_id` column in `estimates.csv`. For reports with several questions, the question and ID together identify each row.
 
 ### Use approved final weights
 
