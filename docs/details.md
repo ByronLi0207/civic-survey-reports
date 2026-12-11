@@ -158,6 +158,114 @@ calculated before rounding.
 | Rated service 4 or 5 of 5 | 01 | 75.7 (69.3 to 82.2); n=60 | Suppressed | |
 | Rated service 4 or 5 of 5 | 02 | 72.2 (64.7 to 79.8); n=58 | 59.7 (50.9 to 68.5); n=58 | -12.6 |
 
+## Run a vendor month
+
+The simulated garbage collection survey has 480 households per month, with
+eight sampled blocks in each of four wards. The [October export](../examples/collection-vendor-oct.csv)
+and [November export](../examples/collection-vendor-nov.csv) contain dates,
+household and ward codes, survey design columns and final weights in represented
+households. The [reusable settings](../examples/collection-month.json) map these
+columns and define two outcomes. The [ward names](../examples/collection-wards.csv)
+are fictional.
+
+From the repository root, prepare the first report once. Omit `--earlier` for
+the first month.
+
+```sh
+uv run --locked --python 3.13 civic-survey run-month \
+  --input examples/collection-vendor-oct.csv --config examples/collection-month.json \
+  --month 2026-10 --output output/collection-oct
+```
+
+```text
+On-time pickup had 464 valid responses in 2026-10.
+311 resolved within five business days had 222 valid responses in 2026-10.
+Wrote output/collection-oct/respondents.csv and the report in output/collection-oct/report.
+```
+
+Use the same settings with the next vendor export and the previous `report`
+folder. Check that the populations, outcomes, groups and methods match before
+passing `--confirm-comparable`.
+
+```sh
+uv run --locked --python 3.13 civic-survey run-month \
+  --input examples/collection-vendor-nov.csv --config examples/collection-month.json \
+  --month 2026-11 --earlier output/collection-oct/report --confirm-comparable \
+  --group-labels examples/collection-wards.csv --output output/collection-nov
+```
+
+```text
+Compared 2 of 10 cells across 2 outcomes.
+On-time pickup had 464 valid responses in 2026-11.
+311 resolved within five business days had 216 valid responses in 2026-11.
+Wrote output/collection-nov/comparison.xlsx.
+Wrote output/collection-nov/respondents.csv and the report in output/collection-nov/report.
+```
+
+The workbook starts with `Monthly summary`. Estimates and 95% confidence
+intervals are percentages. `n` is the unweighted number of valid responses.
+Change is November minus October, calculated before rounding.
+
+| Outcome | Group | October 2026 | November 2026 | Change (percentage points) |
+| --- | --- | --- | --- | ---: |
+| On-time pickup | All respondents | 76.4 (72.0 to 80.8); n=464 | 72.2 (66.9 to 77.6); n=464 | -4.2 |
+| On-time pickup | 02 - East Grove | Suppressed | Suppressed | |
+| 311 resolved within five business days | All respondents | 72.5 (67.3 to 77.6); n=222 | 72.1 (64.8 to 79.3); n=216 | -0.4 |
+
+Both waves have only seven design degrees of freedom in each ward. The settings
+require eight. `Wave comparison` shows the reason and keeps the original cell ID,
+such as `[["ward"],["02"]]`. `Notes` gives the outcome definitions, valid totals,
+survey sources and weight sources. Keep `respondents.csv` with the analyst files.
+Use `report` as `--earlier` next month.
+
+### Set up your export once
+
+- Save the vendor export as a local comma-delimited UTF-8 CSV. Headers can differ
+  in case and have surrounding spaces. The command skips empty rows and keeps
+  the month named by `--month`. Use ISO dates or dates such as `11/07/2026`.
+  Set `date_order` to `dmy` for day-first dates.
+- In `columns`, map `stratum`, `psu`, `base_weight` and your reporting domains
+  to their source headers. Add keys such as `household_id` to carry them through
+  as text. Use supplied final weights and record their source and units in
+  `report.weights_source`. Write quoted thousands values such as `"1,250"` and
+  use a decimal point.
+- In `outcomes`, give each outcome a label, source `column`, `at_most` cutoff,
+  `unit` and `definition`. A value at or below the cutoff becomes `1`. A higher
+  value becomes `0`. Use `minimum` to reject impossible values. The optional
+  `eligible` rule names a flag column and its `yes` and `no` codes.
+- In the example, days late at or below zero count as on time. The 311 outcome
+  includes households that filed a request and reported a duration. Five
+  business days counts as within the target. Ineligible and blank answers stay
+  blank. If a column has no valid answers, the report still shows the outcome
+  and `respondents.csv` omits the empty column.
+
+The output CSV uses UTF-8 with a BOM. If Excel would convert a code such as `02`
+to a number, import the code column as Text. [Excel import settings](https://support.microsoft.com/en-us/excel/data-import-and-analysis-options-in-excel)
+
+### Add names and reasons to an existing comparison
+
+If you already have two report folders, use `compare-waves` with `--group-labels`.
+The CSV has `field,code,name` columns. Use the reporting field and the original
+code, including any leading zeros. Codes without a match keep their original
+labels. Use `--handoff` on its own to include notes and reasons with no lookup.
+
+```sh
+uv run --locked --python 3.13 civic-survey compare-waves \
+  --earlier output/collection-oct/report --later output/collection-nov/report \
+  --confirm-comparable --group-labels examples/collection-wards.csv \
+  --output output/collection-review.xlsx
+```
+
+```text
+Compared 2 of 10 cells across 2 outcomes.
+Wrote output/collection-review.xlsx.
+```
+
+For waves made with `run-wave`, add an `outcome_definitions` object to the report
+settings to record definitions by outcome label. Older reports can leave some
+details unrecorded. A confidential report keeps the release-policy reason and
+omits support counts.
+
 ## Prepare the input files
 
 Follow the [survey file requirements](../deliverables/runbook.md#1-prepare-the-survey-files). Here are the design and report columns in the example respondent CSV.

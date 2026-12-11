@@ -1,0 +1,43 @@
+{
+  "date_column": "survey_date",
+  "date_order": "mdy",
+  "columns": {
+    "stratum": "sample_stratum",
+    "psu": "collection_block_id",
+    "base_weight": "final_household_weight",
+    "ward": "ward_code",
+    "household_id": "household_id"
+  },
+  "outcomes": {
+    "On-time pickup": {
+      "column": "pickup_days_late",
+      "at_most": 0,
+      "unit": "days",
+      "definition": "Was the household's garbage picked up on the scheduled day or earlier?"
+    },
+    "311 resolved within five business days": {
+      "column": "days_to_resolve_311_business",
+      "at_most": 5,
+      "minimum": 0,
+      "unit": "business days",
+      "definition": "Was the household's reported 311 collection request resolved within five business days?",
+      "eligible": {
+        "column": "filed_311_request",
+        "yes": ["Yes", "1"],
+        "no": ["No", "0"]
+      }
+    }
+  },
+  "report": {
+    "title": "Monthly garbage collection survey",
+    "population": "Households with municipal garbage collection",
+    "survey_source": "Simulated monthly garbage collection survey",
+    "weighting": "supplied",
+    "weights_source": "Simulated final household weights from each monthly vendor export, in represented households",
+    "domains": ["ward"],
+    "disclosure": "precision",
+    "reliability": {
+      "min_degrees_of_freedom": 8
+    }
+  }
+}

@@ -444,6 +444,7 @@ class MonthlySummary:
     subtitle: str
     population: str
     rows: list[tuple]
+    handoff: bool = False
 
 
 def _write_monthly_summary(workbook: Workbook, summary: MonthlySummary) -> None:
@@ -453,7 +454,12 @@ def _write_monthly_summary(workbook: Workbook, summary: MonthlySummary) -> None:
     _sheet_heading(sheet, "Monthly summary", summary.subtitle, widths)
     note = (
         "Valid n counts nonblank answers where the source releases the count and the estimate passed screening. "
-        "Changes are descriptive. See Wave comparison for cell IDs and Notes for wave settings."
+        "Changes are descriptive. "
+    )
+    note += (
+        "See Wave comparison for cell IDs and screening reasons. "
+        "See Notes for outcome definitions, valid response counts and survey sources."
+        if summary.handoff else "See Wave comparison for cell IDs and Notes for wave settings."
     )
     digit_width = pdfmetrics.stringWidth("0", _font_name(), 11)
     for row, value in ((3, note), (4, summary.population)):
@@ -480,7 +486,7 @@ def _write_monthly_summary(workbook: Workbook, summary: MonthlySummary) -> None:
 
 def write_comparison_workbook(
     path: Path, headers: tuple[str, ...], rows: list[tuple], methods: list[tuple], *,
-    summary: MonthlySummary | None = None, sources: str = "",
+    summary: MonthlySummary | None = None, sources: str = "", handoff: bool = False,
 ) -> None:
     workbook = Workbook()
     workbook.properties.creator = PRODUCT
@@ -500,7 +506,7 @@ def write_comparison_workbook(
     tab.row_dimensions[4].height = 39
     formats = dict.fromkeys((4, 5, 6, 8, 9, 10), "0.0")
     formats[12] = "+0.0;-0.0;0.0"
-    _sheet_rows(tab, rows, formats, {1, 2, 3, 13})
+    _sheet_rows(tab, rows, formats, {1, 2, 3, 7, 11, 13} if handoff else {1, 2, 3, 13})
     tab.auto_filter.ref = f"A4:{get_column_letter(len(headers))}{tab.max_row}"
     tab.freeze_panes = "D5"
 
@@ -513,6 +519,13 @@ def write_comparison_workbook(
         notes.row_dimensions[2].height = min(400, max(28, 15 * lines + 8))
     _sheet_header(notes, ("Method", "Earlier", "Later"))
     _sheet_rows(notes, methods, {2: "0.0", 3: "0.0"}, {1, 2, 3})
+    if handoff:
+        for row, (label, earlier, later) in enumerate(methods, 5):
+            if earlier == later and isinstance(earlier, (str, float)) and not label.startswith("Valid responses - "):
+                notes.merge_cells(start_row=row, start_column=2, end_row=row, end_column=3)
+            for column, value in enumerate((earlier, later), 2):
+                if type(value) is int:
+                    notes.cell(row, column).number_format = "#,##0"
     if summary is not None:
         _write_monthly_summary(workbook, summary)
     workbook.save(path)

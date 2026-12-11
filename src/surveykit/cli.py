@@ -31,6 +31,7 @@ DISPLAY_FIELDS = ("title", "population", "period", "survey_source")
 SETTING_FIELDS = set(DISPLAY_FIELDS) | {
     "domains", "lonely_psu", "reliability", "analysis_notes", "board_note", "chart_table", "disclosure",
     "weighting", "margins_source", "weights_source", "release_profile", "approved_levels", "outcomes",
+    "outcome_definitions",
 }
 CALIBRATION_OPTIONS = {"tolerance": 1e-9, "max_iterations": 1000}
 DEFAULT_FORMATS = frozenset({"xlsx", "csv", "pdf", "html"})
@@ -397,6 +398,14 @@ def parse_settings(raw: dict, margins: dict | None) -> tuple[dict, tuple, str, R
         if {name.casefold() for name in outcomes} & (factors | set(margins or {})):
             raise ValueError("outcome columns cannot also be reporting domains or calibration factors")
         metadata["outcomes"] = outcomes
+    if "outcome_definitions" in raw:
+        definitions = raw["outcome_definitions"]
+        names = set(metadata.get("outcomes", [metadata["title"]]))
+        if not isinstance(definitions, dict) or definitions.keys() - names:
+            raise ValueError("outcome_definitions must be an object keyed by the configured outcome names.")
+        if any(not isinstance(value, str) or not value.strip() or len(value.strip()) > 400 for value in definitions.values()):
+            raise ValueError("outcome_definitions values must be text of 1 to 400 characters.")
+        metadata["outcome_definitions"] = {name: value.strip() for name, value in definitions.items()}
     chart = None
     if "chart_table" in raw:
         chart = _domain(raw["chart_table"], fold_columns=wave)
@@ -737,7 +746,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     # Accept the former option in saved commands. Excel always includes the summary.
     comparison.add_argument("--monthly-summary", action="store_true", help=argparse.SUPPRESS)
+    comparison.add_argument("--handoff", action="store_true", help="include source and screening details in Excel")
+    comparison.add_argument("--group-labels", type=Path, help="CSV of group codes and names for an Excel handoff")
     comparison.add_argument("--output", required=True, type=Path, help="new .csv or .xlsx file")
+    monthly = commands.add_parser("run-month", help="prepare and report a month from a vendor export")
+    monthly.add_argument("--input", required=True, type=Path, help="local vendor CSV")
+    monthly.add_argument("--config", required=True, type=Path, help="reusable vendor mapping and report settings JSON")
+    monthly.add_argument("--month", required=True, help="reporting month in YYYY-MM form")
+    monthly.add_argument("--earlier", type=Path, help="earlier report directory with estimates.csv")
+    monthly.add_argument("--confirm-comparable", action="store_true", help="confirm comparability with the earlier wave")
+    monthly.add_argument("--group-labels", type=Path, help="CSV of group codes and names for the comparison")
+    monthly.add_argument("--output", required=True, type=Path, help="output directory that does not exist yet")
     for command, help_text in (
         ("run", "run a survey wave from local CSV files"),
         ("run-wave", "report multiple binary outcomes from one survey wave"),
@@ -760,10 +779,31 @@ def main(argv: list[str] | None = None) -> int:
 
             paired, total, outcomes = compare_waves(
                 args.earlier, args.later, args.output, monthly_summary=args.monthly_summary,
+                handoff=args.handoff, group_labels=args.group_labels,
             )
             label = "outcome" if outcomes == 1 else "outcomes"
             print(f"Compared {paired} of {total} cells across {outcomes} {label}.")
             print(f"Wrote {args.output}.")
+            return 0
+        if args.command == "run-month":
+            from .monthly import run_month
+
+            counts, compared = run_month(
+                args.input, args.config, args.month, args.output,
+                earlier=args.earlier, confirm_comparable=args.confirm_comparable, group_labels=args.group_labels,
+            )
+            if compared is not None:
+                paired, total, outcomes = compared
+                label = "outcome" if outcomes == 1 else "outcomes"
+                print(f"Compared {paired} of {total} cells across {outcomes} {label}.")
+            elif not counts:
+                print(f"Prepared the {args.month} wave.")
+            for outcome, count in counts.items():
+                label = "response" if count == 1 else "responses"
+                print(f"{outcome} had {count:,} valid {label} in {args.month}.")
+            if compared is not None:
+                print(f"Wrote {args.output / 'comparison.xlsx'}.")
+            print(f"Wrote {args.output / 'respondents.csv'} and the report in {args.output / 'report'}.")
             return 0
         if os.path.lexists(args.output):
             raise ValueError("output directory already exists; choose a new directory")

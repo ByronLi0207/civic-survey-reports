@@ -1,0 +1,146 @@
+import csv
+import io
+import json
+
+import pytest
+
+from surveykit.vendor import prepare_vendor_month
+
+
+HEADER = (
+    " Survey_DATE ,Sample_Stratum,Collection_Block_ID,Final_Household_Weight,"
+    "Ward_Code,Household_ID, Pickup_Days_Late ,Filed_311_Request,Days_to_Resolve_311_Business,blank_key"
+)
+ON_TIME = "Pickup on time"
+RESOLVED = "311 requests resolved within five business days"
+
+
+@pytest.fixture
+def settings(tmp_path):
+    path = tmp_path / "settings.json"
+    data = {
+        "date_column": "survey_date",
+        "columns": {
+            "stratum": "sample_stratum",
+            "psu": "collection_block_id",
+            "base_weight": "final_household_weight",
+            "Ward": "ward_code",
+            "Household ID": "household_id",
+            "Optional key": "blank_key",
+        },
+        "outcomes": {
+            ON_TIME: {
+                "column": "pickup_days_late",
+                "at_most": 0,
+                "unit": "days",
+                "definition": "Whether pickup took place by the scheduled day.",
+            },
+            RESOLVED: {
+                "column": "days_to_resolve_311_business",
+                "at_most": 5,
+                "minimum": 0,
+                "unit": "business days",
+                "definition": "Whether a filed request was resolved on time.",
+                "eligible": {"column": "filed_311_request", "yes": ["Yes", "1"], "no": ["No", "0"]},
+            },
+        },
+        "report": {"domains": ["Ward"], "weights_source": "Example final household weights"},
+    }
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def vendor_file(tmp_path, *rows):
+    path = tmp_path / "vendor.csv"
+    path.write_bytes(("\n".join((HEADER, *rows)) + "\n").encode("utf-8-sig"))
+    return path
+
+
+def read_standard_csv(content):
+    with io.StringIO(content.decode("utf-8-sig"), newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
+def test_vendor_csv_preserves_keys_and_recounts_each_denominator(tmp_path, settings):
+    source = vendor_file(
+        tmp_path,
+        "2026-10-30,01,001,earlier,01,0000,earlier,earlier,earlier,",
+        '2026-11-05T12:34:00-08:00,02,003,"1,250.50",02,0001,0, YES ,5,',
+        "",
+        ",,,,,,,,,",
+        " 11/6/2026 ,02,004,82.5,02,0002,1,1,5.25,",
+        "11-07-2026,02,004,82.5,02,0003,,No,ignored,",
+        "2026/11/09,02,005,82.5,02,0004,-1,yes,,",
+        "2026-11,02,006,82.5,02,0005,-0.25,,9,",
+    )
+    content, report, counts = prepare_vendor_month(source, settings, "2026-11")
+    assert content.startswith(b"\xef\xbb\xbf")
+    rows = read_standard_csv(content)
+    assert list(rows[0]) == ["stratum", "psu", "base_weight", "Ward", "Household ID", ON_TIME, RESOLVED]
+    assert [row["Household ID"] for row in rows] == ["0001", "0002", "0003", "0004", "0005"]
+    assert (rows[0]["stratum"], rows[0]["psu"], rows[0]["Ward"], rows[0]["base_weight"]) == (
+        "02", "003", "02", "1250.50"
+    )
+    # Four households gave a pickup day. Two filers both gave elapsed days.
+    assert counts == {ON_TIME: 4, RESOLVED: 2}
+    assert [row[ON_TIME] for row in rows] == ["1", "0", "", "1", "1"]
+    assert [row[RESOLVED] for row in rows] == ["1", "0", "", "", ""]
+    assert report["period"] == "2026-11"
+    assert report["outcomes"] == [ON_TIME, RESOLVED]
+    assert "at or below 5 business days" in report["outcome_definitions"][RESOLVED]
+
+
+def test_day_first_month_selection_and_empty_outcome(tmp_path, settings):
+    raw = json.loads(settings.read_text(encoding="utf-8"))
+    raw["date_order"] = "dmy"
+    settings.write_text(json.dumps(raw), encoding="utf-8")
+    source = vendor_file(
+        tmp_path,
+        "11/10/2026,01,001,12,01,0001,1,yes,2,",
+        "10/11/2026,01,001,12,01,0002,0,no,2,kept",
+    )
+    content, report, counts = prepare_vendor_month(source, settings, "2026-11")
+    rows = read_standard_csv(content)
+    assert len(rows) == 1
+    assert rows[0]["Household ID"] == "0002"
+    assert rows[0]["Optional key"] == "kept"
+    assert RESOLVED not in rows[0]
+    assert RESOLVED in report["outcomes"]
+    assert counts[RESOLVED] == 0
+
+
+@pytest.mark.parametrize(
+    ("row", "column", "fix"),
+    [
+        ("2026-11-31,01,001,12,01,0011,0,yes,5,", "survey_date", "use a valid date"),
+        ('2026-11-01,01,001,"12,50",01,0011,0,yes,5,', "final_household_weight", "Use a decimal point"),
+        ("2026-11-01,01,001,0,01,0011,0,yes,5,", "final_household_weight", "finite positive number"),
+        ("2026-11-01,01,001,12,01,0011,0,maybe,5,", "filed_311_request", "use an answer code"),
+        ("2026-11-01,01,001,12,01,0011,0,yes,-1,", "days_to_resolve_311_business", "enter at least 0"),
+        ("2026-11-01,01,001,12,01,=A1,0,yes,5,", "household_id", "use a text key"),
+        ("2026-11-01,01,,12,01,0011,0,yes,5,", "collection_block_id", "enter the original group key"),
+    ],
+)
+def test_vendor_row_errors_include_the_source_and_fix(tmp_path, settings, row, column, fix):
+    source = vendor_file(tmp_path, "", row)
+    with pytest.raises(ValueError) as caught:
+        prepare_vendor_month(source, settings, "2026-11")
+    assert "vendor CSV 'vendor.csv' line 3" in str(caught.value)
+    assert f"column {column!r}" in str(caught.value)
+    assert fix in str(caught.value)
+
+
+def test_vendor_rejects_missing_source_header(tmp_path, settings):
+    source = vendor_file(tmp_path, "2026-11-01,01,001,12,01,0011,0,yes,5,")
+    source.write_bytes(source.read_bytes().replace(b"Filed_311_Request", b"Received_311_Request"))
+    with pytest.raises(ValueError, match=r"vendor CSV 'vendor.csv' line 1, column 'filed_311_request':.*add or rename"):
+        prepare_vendor_month(source, settings, "2026-11")
+
+
+def test_vendor_points_to_inconsistent_eligibility_settings(tmp_path, settings):
+    raw = json.loads(settings.read_text(encoding="utf-8"))
+    raw["outcomes"][RESOLVED]["eligible"]["no"].append(" YES ")
+    settings.write_text(json.dumps(raw), encoding="utf-8")
+    source = vendor_file(tmp_path, "2026-11-01,01,001,12,01,0011,0,yes,5,")
+    with pytest.raises(ValueError, match=r"vendor settings 'settings.json': .*eligible: use distinct yes and no codes"):
+        prepare_vendor_month(source, settings, "2026-11")

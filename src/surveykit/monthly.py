@@ -1,0 +1,60 @@
+"""Run a local vendor export through the standard wave and comparison reports."""
+
+import math
+import os
+import tempfile
+from pathlib import Path
+
+from .cli import build_bundle, fingerprint, parse_settings, read_respondents
+from .comparison import compare_waves
+from .vendor import prepare_vendor_month
+
+
+def run_month(
+    source: Path, config: Path, month: str, output: Path, *, earlier: Path | None = None,
+    confirm_comparable: bool = False, group_labels: Path | None = None,
+) -> tuple[dict[str, int], tuple[int, int, int] | None]:
+    if earlier is not None and not confirm_comparable:
+        raise ValueError("Use --confirm-comparable after checking the two waves' populations, outcomes, groups and methods.")
+    if group_labels is not None and earlier is None:
+        raise ValueError("--group-labels requires an earlier report. Add --earlier to make a comparison workbook.")
+    if os.path.lexists(output):
+        raise ValueError(f"{output}: output directory already exists. Choose a new directory.")
+
+    respondents, raw, counts = prepare_vendor_month(source, config, month)
+    if raw.get("weighting") != "supplied":
+        raise ValueError(f"{config}: set report.weighting to 'supplied' and map base_weight to the final weight column.")
+    try:
+        settings = parse_settings(raw, None)
+    except ValueError as error:
+        raise ValueError(f"{config}: invalid report settings ({error}). Correct the report object.") from error
+    metadata, domains, _, _ = settings
+    factors = dict.fromkeys(factor for group in domains for factor in ((group,) if isinstance(group, str) else group))
+    present_outcomes = [outcome for outcome in metadata["outcomes"] if counts[outcome]]
+    frame = read_respondents(
+        respondents, outcomes=present_outcomes, factors=factors, path=source,
+        approved_fields=metadata.get("approved_levels", ()),
+    )
+    for outcome in metadata["outcomes"]:
+        if not counts[outcome]:
+            frame[outcome.casefold()] = math.nan
+    released_counts = {}
+    if metadata["release_profile"] == "standard":
+        released_counts = counts
+        metadata.update(vendor_input=source.name, vendor_settings=config.name, valid_responses=counts)
+    inputs = {"respondents": {**fingerprint(respondents), "rows": len(frame)}}
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".survey-month-", dir=output.parent) as directory:
+        stage = Path(directory) / output.name
+        stage.mkdir()
+        (stage / "respondents.csv").write_bytes(respondents)
+        report = stage / "report"
+        build_bundle(frame, None, settings, inputs, report, formats=frozenset({"csv"}))
+        compared = None
+        if earlier is not None:
+            compared = compare_waves(earlier, report, stage / "comparison.xlsx", handoff=True, group_labels=group_labels)
+        if os.path.lexists(output):
+            raise ValueError(f"{output}: output directory already exists. Choose a new directory.")
+        stage.rename(output)
+    return released_counts, compared

@@ -32,7 +32,7 @@ WORKBOOK_HEADERS = [
 ]
 
 
-def write_wave(root, wave, *, legacy=False, min_n=None, confidential=False, extra_table=False):
+def write_wave(root, wave, *, legacy=False, min_n=None, confidential=False, extra_table=False, definitions=False):
     earlier = wave == "earlier"
     respondents = root / f"{wave}-respondents.csv"
     with respondents.open("w", encoding="utf-8", newline="") as stream:
@@ -68,6 +68,10 @@ def write_wave(root, wave, *, legacy=False, min_n=None, confidential=False, extr
         )
     if extra_table:
         settings["domains"].append("route")
+    if definitions:
+        settings["outcome_definitions"] = {WAIT: "Count waits over 15 minutes among riders who gave a wait time."}
+        settings["survey_source"] = f"Synthetic interviews for {wave} fieldwork"
+        settings["weights_source"] = f"Simulated rider-trip weights for {wave} fieldwork"
     config.write_text(json.dumps(settings), encoding="utf-8")
     bundle = root / wave
     assert main([
@@ -236,6 +240,114 @@ def test_monthly_summary_keeps_tables_with_the_same_group_keys_distinct(tmp_path
         assert len(set(groups)) == len(groups)
     finally:
         workbook.close()
+
+
+def test_handoff_names_groups_and_carries_reasons_and_provenance(tmp_path):
+    waves = []
+    for wave in ("earlier", "later"):
+        bundle = write_wave(tmp_path, wave, definitions=True)
+        parent = tmp_path / f"{wave}-month"
+        parent.mkdir()
+        waves.append(bundle.rename(parent / "report"))
+    lookup = tmp_path / "ward-names.csv"
+    lookup.write_text(" FIELD , Code , NAME \n\nWARD,01,Maple Ridge\nward,02,Multifield Park\n", encoding="utf-8-sig")
+    output = tmp_path / "handoff.xlsx"
+    assert main([*compare_args(waves, output), "--group-labels", str(lookup)]) == 0
+    workbook = load_workbook(output)
+    try:
+        sheet = workbook.active
+        assert sheet.max_column == 5
+        summary = {(row[0], row[1]): row[2:] for row in sheet.iter_rows(min_row=7, values_only=True)}
+        # Four additional weighted yes responses out of 13 weighted rides.
+        assert summary[WAIT, "01 - Maple Ridge"][2] == pytest.approx(400 / 13)
+        assert summary[WAIT, "02 - Multifield Park"][0] == "Suppressed"
+        assert summary[WAIT, "02 - Multifield Park"][2] is None
+        assert summary[WAIT, "03"][1] == "Not in this wave"
+
+        detail = workbook["Wave comparison"]
+        assert [cell.value for cell in detail[4]] == WORKBOOK_HEADERS
+        details = {
+            (row[0], row[12]): row for row in detail.iter_rows(min_row=5, values_only=True)
+        }
+        key = '[["ward"],["02"]]'
+        assert details[WAIT, key][2] == "02"
+        assert details[WAIT, key][6] == "Suppressed\nNo observed events or no observed non-events"
+        assert details[SERVICE, key][10] == "Unavailable\nNo valid responses"
+        notes = workbook["Notes"]
+        assert all(name in notes["A2"].value for name in ("earlier-month/report", "later-month/report", "ward-names.csv"))
+        methods = {label: (earlier, later) for label, earlier, later in notes.iter_rows(min_row=5, values_only=True)}
+        assert methods["Confidence level (%)"] == (95, None)
+        version_row = next(cell.row for cell in notes["A"] if cell.value == "Report version")
+        assert f"B{version_row}:C{version_row}" in notes.merged_cells
+        assert methods["Survey source"] == (
+            "Synthetic interviews for earlier fieldwork", "Synthetic interviews for later fieldwork",
+        )
+        assert methods["Weight source"] == (
+            "Simulated rider-trip weights for earlier fieldwork", "Simulated rider-trip weights for later fieldwork",
+        )
+        assert methods[f"Definition - {WAIT}"] == ("Count waits over 15 minutes among riders who gave a wait time.", None)
+        assert methods[f"Definition - {SERVICE}"] == ("Not recorded", None)
+        assert methods[f"Valid responses - {SERVICE}"] == (36, 24)
+        assert methods[f"Valid responses - {WAIT}"] == (36, 36)
+    finally:
+        workbook.close()
+
+
+def test_handoff_keeps_confidential_reasons_and_counts_redacted(tmp_path):
+    waves = (write_wave(tmp_path, "earlier", confidential=True), write_wave(tmp_path, "later"))
+    estimates = waves[0] / "estimates.csv"
+    with estimates.open(encoding="utf-8-sig", newline="") as stream:
+        header, *rows = csv.reader(stream)
+    for row in rows:
+        row[header.index("reasons")] = "Private diagnostics"
+        row[header.index("n")] = "12"
+    with estimates.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(header)
+        writer.writerows(rows)
+    manifest = waves[0] / "manifest.json"
+    metadata = json.loads(manifest.read_text(encoding="utf-8"))
+    metadata["report"]["valid_responses"] = {WAIT: 36}
+    manifest.write_text(json.dumps(metadata), encoding="utf-8")
+    output = tmp_path / "handoff.xlsx"
+    assert main([*compare_args(waves, output), "--handoff"]) == 0
+    workbook = load_workbook(output)
+    try:
+        detail = workbook["Wave comparison"]
+        row = next(
+            row for row in detail.iter_rows(min_row=5, values_only=True)
+            if row[0] == WAIT and row[12] == '[["ward"],["02"]]'
+        )
+        assert row[6] == "Suppressed\nEstimate withheld under the release policy"
+        notes = workbook["Notes"]
+        methods = {label: (earlier, later) for label, earlier, later in notes.iter_rows(min_row=5, values_only=True)}
+        assert methods[f"Valid responses - {WAIT}"] == ("Not released", 36)
+    finally:
+        workbook.close()
+
+
+@pytest.mark.parametrize(("data", "location", "cause"), [
+    ("field,code\nward,01\n", "line 1, column 'name'", "add or rename a header"),
+    ("field,code,name\nward,01,Maple Ridge\nWARD,01,Maple Ridge\n", "line 3, column 'code'", "only one name"),
+    ("field,code,name\nward,01,\n", "line 2, column 'name'", "enter a value"),
+])
+def test_handoff_rejects_invalid_group_lookup(waves, tmp_path, capsys, data, location, cause):
+    lookup = tmp_path / "ward-names.csv"
+    lookup.write_text(data, encoding="utf-8-sig")
+    output = tmp_path / "handoff.xlsx"
+    assert main([*compare_args(waves, output), "--group-labels", str(lookup)]) == 2
+    error = capsys.readouterr().err
+    assert f"{lookup} {location}" in error
+    assert cause in error
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("argument", [["--handoff"], ["--group-labels", "ward-names.csv"]])
+def test_handoff_requires_xlsx(waves, tmp_path, capsys, argument):
+    output = tmp_path / "handoff.csv"
+    assert main([*compare_args(waves, output), *argument]) == 2
+    assert "require an .xlsx output" in capsys.readouterr().err
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("earlier_population", [None, "Morning riders"])
