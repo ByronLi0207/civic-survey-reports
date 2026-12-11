@@ -208,21 +208,45 @@ def _vendor_settings(config: Path, month: str):
     return date_column, date_order, columns, required, rules, report
 
 
-def _infer_date_order(values: list[str]) -> str:
-    orders = {"dmy", "mdy"}
-    numeric_dates = False
-    for value in values:
-        match = MONTH_DAY_DATE.fullmatch(value.strip())
-        if match is None:
+def _infer_date_order(values: dict[str, int], filename: str, column: str) -> tuple[str, str]:
+    evidence = None
+    ambiguous = None
+    equal_parts = None
+    for value, line in values.items():
+        if not MONTH_DAY_DATE.fullmatch(value.strip()):
             continue
-        numeric_dates = True
-        if int(match[1]) > 12:
-            orders.discard("mdy")
-        if int(match[3]) > 12:
-            orders.discard("dmy")
-    if len(orders) == 1:
-        return orders.pop()
-    return "" if numeric_dates else "mdy"
+        location = f"{filename} line {line}, column {column!r}"
+        interpretations = {}
+        for order in ("mdy", "dmy"):
+            try:
+                interpretations[order] = _survey_date(value, location, date_order=order)
+            except ValueError:
+                continue
+        if not interpretations:
+            raise ValueError(f"{location}: use a valid date. Correct {value!r} or re-export as YYYY-MM-DD.")
+        if len(interpretations) == 2:
+            if interpretations["mdy"] != interpretations["dmy"]:
+                ambiguous = ambiguous or (value, line)
+            else:
+                equal_parts = equal_parts or (value, line)
+            continue
+        order = next(iter(interpretations))
+        if evidence is not None and order != evidence[0]:
+            _, other_value, other_line = evidence
+            return "", (
+                f"{location}: {value!r} uses a different date order from {other_value!r} on line {other_line}; "
+                "re-export all dates as YYYY-MM-DD or use one order for the whole column."
+            )
+        evidence = evidence or (order, value, line)
+    if evidence is not None:
+        return evidence[0], ""
+    if undecided := ambiguous or equal_parts:
+        value, line = undecided
+        return "", (
+            f"{filename} line {line}, column {column!r}: {value!r} can use either date order. "
+            "Check the export and set date_order to dmy or mdy, or pass --date-order."
+        )
+    return "mdy", ""
 
 
 def init_vendor_config(
@@ -230,16 +254,18 @@ def init_vendor_config(
 ) -> tuple[dict, dict[str, list[str]], list[str]]:
     """Draft monthly settings and list the original values in each export column."""
     filename = f"vendor CSV {source.name!r}"
-    line, header, rows = read_csv(source.read_bytes(), filename, allow_empty_tail=True)
+    line, header, rows = read_csv(source.read_bytes(), filename, allow_empty_tail=True, skip_blank_rows=True)
     location = f"{filename} line {line}"
-    folded = {name.casefold(): name for name in header}
-    if len(folded) != len(header):
-        raise ValueError(f"{location}: use distinct column names when ignoring case")
-    data = [row for _, row in rows if any(cell.strip() for cell in row)]
-    inventory = {name: sorted({row[index] for row in data}) for index, name in enumerate(header)}
+    folded = {}
+    for name in header:
+        key = name.casefold()
+        if key in folded:
+            raise ValueError(f"{location}, column {name!r}: duplicates column {folded[key]!r}; rename or remove it")
+        folded[key] = name
+    inventory = {name: sorted({row[index] for _, row in rows}) for index, name in enumerate(header)}
     notes = []
     roles = {}
-    normalized = {name: re.sub(r"[ _-]+", "_", name.casefold()) for name in header}
+    normalized = {name: re.sub(r"[\s_-]+", "_", name.casefold()) for name in header}
     for role, aliases in VENDOR_HEADER_ALIASES.items():
         if role in folded:
             roles[role] = folded[role]
@@ -248,15 +274,29 @@ def init_vendor_config(
         if len(matches) == 1:
             roles[role] = matches[0]
         elif len(matches) > 1:
-            notes.append(f"Choose a source for {role} from {', '.join(map(repr, matches))}.")
+            roles[role] = ""
+            field = "date_column" if role == "date" else f"columns.{role}"
+            notes.append(
+                f"{location}, columns {', '.join(map(repr, matches))}: "
+                f"set {field} to the intended source header."
+            )
         elif role != "ward":
-            notes.append(f"Choose a source header for {role}.")
+            field = "date_column" if role == "date" else f"columns.{role}"
+            notes.append(f"{location}: set {field} to the correct CSV column name.")
 
     date_column = roles.pop("date", "")
     if date_order is None:
-        date_order = _infer_date_order(inventory.get(date_column, []))
-        if not date_order:
-            notes.append("Set date_order to dmy or mdy after checking the export, or pass --date-order.")
+        if date_column:
+            index = header.index(date_column)
+            values = {}
+            for row_line, row in rows:
+                values.setdefault(row[index], row_line)
+            date_order, note = _infer_date_order(values, filename, date_column)
+            if note:
+                notes.append(note)
+        else:
+            date_order = ""
+            notes.append(f"{location}: set date_order after identifying the date column, or pass --date-order.")
     columns = {role: roles.get(role, "") for role in ("stratum", "psu", "base_weight")}
     if "ward" in roles:
         columns["ward"] = roles["ward"]
@@ -268,9 +308,17 @@ def init_vendor_config(
         outcome = header[index]
     outcomes = {}
     if outcome is not None:
+        outcome_location = f"{location}, column {outcome!r}"
         if outcome in (date_column, *columns.values()):
-            raise ValueError("--outcome must name a column separate from dates, design and grouping columns")
-        _parse_outcomes([outcome])
+            raise ValueError(f"{outcome_location}: choose a survey question for --outcome instead of a design column")
+        if invalid := XLSX_INVALID_TEXT.search(outcome):
+            raise _xlsx_text_error(outcome_location, invalid[0])
+        if spreadsheet_text(outcome) != outcome:
+            raise ValueError(f"{outcome_location}: rename the header to start with a letter or select another question")
+        try:
+            _parse_outcomes([outcome])
+        except ValueError as error:
+            raise ValueError(f"{outcome_location}: {error}; rename the header or select another question") from error
         if answers:
             if not answers.get("yes") or not answers.get("no"):
                 raise ValueError("pass both --yes and --no to set the answer mapping")
@@ -373,6 +421,11 @@ def _encode(rule: OutcomeRule | AnswerRule, value_at) -> str:
 
 def prepare_vendor_month(source: Path, config: Path, month: str) -> tuple[bytes, dict, dict[str, int]]:
     """Return a standard wave CSV, report settings and valid n by outcome."""
+    content, report, counts, _ = _prepare_vendor_month(source, config, month)
+    return content, report, counts
+
+
+def _prepare_vendor_month(source: Path, config: Path, month: str) -> tuple[bytes, dict, dict[str, int], str]:
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}", month):
         raise ValueError("--month: use YYYY-MM")
     try:
@@ -385,22 +438,24 @@ def prepare_vendor_month(source: Path, config: Path, month: str) -> tuple[bytes,
         raise ValueError(f"vendor settings {config.name!r}: {error}") from error
 
     filename = f"vendor CSV {source.name!r}"
-    header_line, header, rows = read_csv(source.read_bytes(), filename, fold_columns=True, allow_empty_tail=True)
+    header_line, header, rows = read_csv(
+        source.read_bytes(), filename, fold_columns=True, allow_empty_tail=True, skip_blank_rows=True,
+    )
     sources = [date_column, *columns.values()]
     for rule in rules.values():
         sources.append(rule.column)
         if rule.eligible is not None:
             sources.append(rule.eligible.column)
-    indices = _column_indices(header, {name.casefold(): name for name in sources}, f"{filename} line {header_line}")
+    location = f"{filename} line {header_line}"
+    indices = _column_indices(header, {name.casefold(): name for name in sources}, location)
     stratum_column = next(source_name for name, source_name in columns.items() if name.casefold() == "stratum")
+    weight_column = next(source_name for name, source_name in columns.items() if name.casefold() == "base_weight")
+    weight_location = f"{location}, column {weight_column!r}"
 
     data = []
     counts = dict.fromkeys(rules, 0)
     spellings = {}
     for line, row in rows:
-        if not any(cell.strip() for cell in row):
-            continue
-
         def value_at(name):
             return row[indices[name.casefold()]], f"{filename} line {line}, column {name!r}"
 
@@ -439,4 +494,4 @@ def prepare_vendor_month(source: Path, config: Path, month: str) -> tuple[bytes,
     writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
     writer.writeheader()
     writer.writerows(data)
-    return stream.getvalue().encode("utf-8-sig"), report, counts
+    return stream.getvalue().encode("utf-8-sig"), report, counts, weight_location

@@ -9,7 +9,8 @@ from openpyxl.utils.exceptions import IllegalCharacterError
 
 from .cli import build_bundle, fingerprint, parse_settings, read_respondents
 from .comparison import compare_waves
-from .vendor import prepare_vendor_month
+from .statistics import WeightRangeError
+from .vendor import _prepare_vendor_month
 
 
 def run_month(
@@ -26,7 +27,7 @@ def run_month(
         kind = "file" if comparison_only else "directory"
         raise ValueError(f"{output}: output {kind} already exists. Choose a new {kind}.")
 
-    respondents, raw, counts = prepare_vendor_month(source, config, month)
+    respondents, raw, counts, weight_location = _prepare_vendor_month(source, config, month)
     if raw.get("weighting") != "supplied":
         raise ValueError(f"{config}: set report.weighting to 'supplied' and map base_weight to the final weight column.")
     try:
@@ -57,6 +58,10 @@ def run_month(
         formats = frozenset({"csv"} if comparison_only else {"csv", "xlsx"})
         try:
             build_bundle(frame, None, settings, inputs, report, formats=formats)
+        except WeightRangeError as error:
+            raise ValueError(
+                f"{weight_location}: {error} If the weights are correct, rescale the column by a common factor."
+            ) from error
         except IllegalCharacterError as error:
             raise ValueError(
                 f"vendor settings {config.name!r}: remove control characters from report labels and notes for XLSX"

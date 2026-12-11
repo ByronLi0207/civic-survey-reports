@@ -29,7 +29,7 @@ from reportlab.pdfgen import canvas
 from reportlab.platypus import KeepTogether, LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 from reportlab.platypus.doctemplate import LayoutError
 
-from .statistics import OVERALL_CELL_ID, OVERALL_TABLE_ID, cell_identity, table_identity
+from .statistics import OVERALL_CELL_ID, OVERALL_TABLE_ID, WeightRangeError, cell_identity, table_identity
 
 
 NAVY = "142B40"
@@ -353,7 +353,7 @@ def _validate_xlsx_weight_ranges(rows: list[dict], metadata: Mapping) -> None:
             value is not None and value != 0 and not XLSX_MIN_POSITIVE <= abs(value) <= XLSX_MAX_NUMBER
             for value in map(_number, values)
         ):
-            raise ValueError(
+            raise WeightRangeError(
                 f"{label} outside the XLSX numeric range. Check the weight units in the input "
                 "and any population controls."
             )

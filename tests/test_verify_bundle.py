@@ -2,6 +2,7 @@ import codecs
 import csv
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -55,7 +56,8 @@ def bundle(tmp_path):
 def _verify(bundle):
     return subprocess.run(
         [sys.executable, str(VERIFY), str(bundle)],
-        cwd=ROOT, text=True, capture_output=True, check=False,
+        cwd=ROOT, encoding="utf-8", capture_output=True, check=False,
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
     )
 
 

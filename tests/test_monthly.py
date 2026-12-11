@@ -62,6 +62,31 @@ def test_first_vendor_month_writes_crosstabs_without_an_earlier_report(tmp_path)
         workbook.close()
 
 
+@pytest.mark.parametrize(
+    ("weight", "range_description"),
+    [("1e308", "total outside the numeric range"), ("5e307", "Weighted base outside the XLSX numeric range")],
+)
+def test_monthly_weight_range_errors_identify_the_source_column(tmp_path, capsys, weight, range_description):
+    source = tmp_path / "vendor.csv"
+    source.write_text(
+        "\nResponse Date,Strata,PSU,FINAL weight,Outcome\n"
+        f"2026-11-01,A,001,{weight},Yes\n2026-11-02,A,002,{weight},No\n",
+        encoding="utf-8",
+    )
+    config = tmp_path / "draft.json"
+    assert main(["init-config", "--input", str(source), "--output", str(config)]) == 0
+    capsys.readouterr()
+    output = tmp_path / "november"
+    assert main([
+        "run-month", "--input", str(source), "--config", str(config), "--month", "2026-11", "--output", str(output),
+    ]) == 2
+    message = capsys.readouterr().err
+    assert "vendor CSV 'vendor.csv' line 2, column 'FINAL weight'" in message
+    assert range_description in message
+    assert "rescale" in message and "common factor" in message
+    assert not output.exists()
+
+
 def test_monthly_workflow_keeps_keys_and_matches_independent_weighted_rates(tmp_path, capsys):
     october = tmp_path / "october"
     november = tmp_path / "november"

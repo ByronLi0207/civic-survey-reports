@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import csv
 import dataclasses
 import hashlib
@@ -138,7 +139,10 @@ def _check_semicolon_header(text: str, filename: str) -> None:
         return
 
 
-def read_csv(content: bytes, filename: str, *, fold_columns: bool = False, allow_empty_tail: bool = False):
+def read_csv(
+    content: bytes, filename: str, *, fold_columns: bool = False, allow_empty_tail: bool = False,
+    skip_blank_rows: bool = False,
+):
     try:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError as error:
@@ -176,7 +180,12 @@ def read_csv(content: bytes, filename: str, *, fold_columns: bool = False, allow
         header.append(name)
         seen.add(name)
     rows = []
+    first_blank = None
     for line, row in records:
+        if skip_blank_rows and not any(value.strip() for value in row):
+            if first_blank is None:
+                first_blank = line
+            continue
         if len(row) < len(header):
             raise ValueError(
                 f"{filename} line {line}, column {fields[len(row)]!r}: missing field; "
@@ -194,6 +203,11 @@ def read_csv(content: bytes, filename: str, *, fold_columns: bool = False, allow
             row = row[:named_width]
         rows.append((line, row))
     if not rows:
+        if skip_blank_rows:
+            line = first_blank if first_blank is not None else header_line
+            raise ValueError(
+                f"{filename} line {line}, column {fields[0]!r}: no data rows; re-export with at least one survey record"
+            )
         raise ValueError(f"{filename} contains no data rows")
     return header_line, header, rows
 
@@ -781,6 +795,13 @@ def _parse_formats(value: str) -> frozenset[str]:
     return formats
 
 
+def _print_console(message: str, *, file=None) -> None:
+    stream = sys.stdout if file is None else file
+    if stream.encoding:
+        message = message.encode(stream.encoding, errors="backslashreplace").decode(stream.encoding)
+    print(message, file=stream)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -843,7 +864,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             label = "outcome" if outcomes == 1 else "outcomes"
             print(f"Compared {paired} of {total} cells across {outcomes} {label}.")
-            print(f"Wrote {args.output}.")
+            _print_console(f"Wrote {args.output}.")
             return 0
         if args.command == "init-config":
             from .vendor import init_vendor_config
@@ -852,7 +873,9 @@ def main(argv: list[str] | None = None) -> int:
             settings, inventory, notes = init_vendor_config(
                 args.input, date_order=args.date_order, outcome=args.outcome, answers=answers,
             )
-            content = json.dumps(settings, ensure_ascii=False, indent=2) + "\n"
+            # Redirected settings must be valid UTF-8 even if stdout uses a legacy code page.
+            ascii_only = args.output is None and codecs.lookup(sys.stdout.encoding or "utf-8").name != "utf-8"
+            content = json.dumps(settings, ensure_ascii=ascii_only, indent=2) + "\n"
             if args.output is None:
                 print(content, end="")
             else:
@@ -863,12 +886,14 @@ def main(argv: list[str] | None = None) -> int:
                 mapping["outcome"] = next(iter(settings["outcomes"]))
             selected = ", ".join(f"{role}={json.dumps(name, ensure_ascii=False)}" for role, name in mapping.items() if name)
             if selected:
-                print(f"Selected columns: {selected}.", file=sys.stderr)
+                _print_console(f"Selected columns: {selected}.", file=sys.stderr)
             for note in notes:
-                print(note, file=sys.stderr)
+                _print_console(note, file=sys.stderr)
             print("Distinct CSV values (including blanks):", file=sys.stderr)
             for name, values in inventory.items():
-                print(f"{json.dumps(name, ensure_ascii=False)}: {json.dumps(values, ensure_ascii=False)}", file=sys.stderr)
+                _print_console(
+                    f"{json.dumps(name, ensure_ascii=False)}: {json.dumps(values, ensure_ascii=False)}", file=sys.stderr,
+                )
             return 0
         if args.command == "run-month":
             from .monthly import run_month
@@ -886,13 +911,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Prepared the {args.month} wave.")
             for outcome, count in counts.items():
                 label = "response" if count == 1 else "responses"
-                print(f"{outcome} had {count:,} valid {label} in {args.month}.")
+                _print_console(f"{outcome} had {count:,} valid {label} in {args.month}.")
             if args.comparison_only:
-                print(f"Wrote {args.output}.")
+                _print_console(f"Wrote {args.output}.")
                 return 0
             if compared is not None:
-                print(f"Wrote {args.output / 'comparison.xlsx'}.")
-            print(f"Wrote {args.output / 'respondents.csv'} and the report in {args.output / 'report'}.")
+                _print_console(f"Wrote {args.output / 'comparison.xlsx'}.")
+            _print_console(f"Wrote {args.output / 'respondents.csv'} and the report in {args.output / 'report'}.")
             return 0
         _require_new_output(args.output)
         if args.command == "demo":
@@ -947,7 +972,7 @@ def main(argv: list[str] | None = None) -> int:
             formats=formats or DEFAULT_FORMATS,
         )
     except (csv.Error, OSError, RuntimeError, ValueError) as error:
-        print(f"civic-survey: {error}", file=sys.stderr)
+        _print_console(f"civic-survey: {error}", file=sys.stderr)
         return 2
     kept = manifest["cell_counts"].get("publishable", 0)
     total = sum(manifest["cell_counts"].values())
@@ -968,9 +993,9 @@ def main(argv: list[str] | None = None) -> int:
         if name in artifacts
     )
     print(f"{screening} kept {kept} of {total} {cells}{scope}.")
-    print(f"Open {args.output / estimates} to review the estimates.")
+    _print_console(f"Open {args.output / estimates} to review the estimates.")
     print("Public sharing requires a separate disclosure review.")
     if multi_outcome and artifacts & {"board-summary.html", "board-summary.pdf"}:
-        print(f"The board brief covers only the first outcome, {outcomes[0]!r}.")
-    print(f"See {args.output / 'manifest.json'} for the file list.")
+        _print_console(f"The board brief covers only the first outcome, {outcomes[0]!r}.")
+    _print_console(f"See {args.output / 'manifest.json'} for the file list.")
     return 0

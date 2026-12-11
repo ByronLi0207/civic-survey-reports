@@ -23,6 +23,10 @@ MAX_CALIBRATION_COLUMNS = 256
 MAX_CALIBRATION_ELEMENTS = 10_000_000
 
 
+class WeightRangeError(ValueError):
+    """The total or reported weights exceed the supported numeric range."""
+
+
 def table_identity(factors: Sequence[str]) -> str:
     """Serialize a table's ordered raw factor names."""
     return json.dumps(list(factors), ensure_ascii=False, separators=(",", ":"))
@@ -147,7 +151,7 @@ def _weights(values, name):
     with np.errstate(over="ignore"):
         total = weights.sum()
     if not np.isfinite(total):
-        raise ValueError(f"Column {name!r} has a total outside the numeric range. Check the weight units.")
+        raise WeightRangeError(f"Column {name!r} has a total outside the numeric range. Check the weight units.")
     return weights
 
 

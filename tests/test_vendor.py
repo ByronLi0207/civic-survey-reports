@@ -54,6 +54,195 @@ def test_init_config_uses_exact_headers_and_lists_vendor_answers(tmp_path, capsy
     assert "Extra" not in rows[0]
 
 
+def test_init_config_keeps_ward_when_an_alias_contains_nonbreaking_space(tmp_path, capsys):
+    source = tmp_path / "vendor.csv"
+    source.write_bytes((
+        '" Date "," STRATA ",PSU,Cluster ID,Final Survey Weight," Ward\u00a0Name ",Outcome\r\n'
+        '2026-11-01,A,001,unused,"1,250.00",North, Yes \r\n'
+        '2026-11-02,A,002,unused,1000,East,No\r\n'
+        ',,,,,,\r\n'
+    ).encode("utf-8-sig"))
+    config = tmp_path / "draft.json"
+    assert main(["init-config", "--input", str(source), "--output", str(config)]) == 0
+    draft = json.loads(config.read_text(encoding="utf-8"))
+    assert draft["columns"]["ward"] == "Ward\u00a0Name"
+    assert draft["report"]["domains"] == ["ward"]
+    content, _, counts = prepare_vendor_month(source, config, "2026-11")
+    assert counts == {"Outcome": 2}
+    assert [(row["psu"], row["ward"]) for row in read_standard_csv(content)] == [("001", "North"), ("002", "East")]
+    assert '"Ward\u00a0Name": ["East", "North"]' in capsys.readouterr().err
+
+
+def test_init_config_requires_choosing_between_ward_aliases(tmp_path, capsys):
+    source = tmp_path / "vendor.csv"
+    source.write_bytes((
+        "\r\nResponse Date,Strata,PSU,Final Survey Weight,Ward Name,Ward Code,Outcome\r\n"
+        "2026-11-01,A,001,1,North,01,Yes\r\n2026-11-02,A,002,2,East,02,No\r\n"
+    ).encode("utf-8-sig"))
+    config = tmp_path / "draft.json"
+    assert main(["init-config", "--input", str(source), "--output", str(config)]) == 0
+    diagnostic = capsys.readouterr().err
+    assert "vendor CSV 'vendor.csv' line 2" in diagnostic
+    assert "columns 'Ward Name', 'Ward Code'" in diagnostic
+    assert "set columns.ward" in diagnostic
+    with pytest.raises(ValueError, match=r"columns\.ward: enter nonempty text"):
+        prepare_vendor_month(source, config, "2026-11")
+
+    draft = json.loads(config.read_text(encoding="utf-8"))
+    draft["columns"]["ward"] = "Ward Code"
+    config.write_text(json.dumps(draft), encoding="utf-8")
+    content, report, _ = prepare_vendor_month(source, config, "2026-11")
+    assert report["domains"] == ["ward"]
+    assert [row["ward"] for row in read_standard_csv(content)] == ["01", "02"]
+
+
+def test_init_config_names_headers_that_collide_ignoring_case(tmp_path, capsys):
+    source = tmp_path / "vendor.csv"
+    source.write_text(
+        "\nResponse Date,Strata,PSU,psu,Final Survey Weight,Outcome\n2026-11-01,A,001,002,1,Yes\n",
+        encoding="utf-8",
+    )
+    assert main(["init-config", "--input", str(source)]) == 2
+    message = capsys.readouterr().err
+    assert "vendor CSV 'vendor.csv' line 2, column 'psu'" in message
+    assert "column 'PSU'" in message
+    assert "rename or remove" in message
+
+
+def test_init_config_points_to_both_date_orders_after_a_multiline_record(tmp_path, capsys):
+    source = tmp_path / "vendor.csv"
+    source.write_bytes((
+        'Response Date,Strata,PSU,Final Survey Weight,Outcome,Notes\r\n'
+        '11/16/2026,A,001,1,Yes,"first export\r\nnote"\r\n'
+        '17/11/2026,A,002,2,No,second export\r\n'
+    ).encode("utf-8-sig"))
+    assert main(["init-config", "--input", str(source)]) == 0
+    result = capsys.readouterr()
+    assert json.loads(result.out)["date_order"] == ""
+    assert "vendor CSV 'vendor.csv' line 4, column 'Response Date'" in result.err
+    assert "'17/11/2026'" in result.err
+    assert "'11/16/2026' on line 2" in result.err
+    assert "re-export all dates as YYYY-MM-DD" in result.err
+
+
+def test_init_config_points_to_invalid_numeric_date(tmp_path, capsys):
+    source = tmp_path / "vendor.csv"
+    source.write_text(
+        "Response Date,Strata,PSU,Final Survey Weight,Outcome\n"
+        "31/02/2026,A,001,1,Yes\n02/03/2026,A,002,2,No\n",
+        encoding="utf-8",
+    )
+    assert main(["init-config", "--input", str(source)]) == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "vendor CSV 'vendor.csv' line 2, column 'Response Date'" in result.err
+    assert "'31/02/2026'" in result.err
+    assert "use a valid date" in result.err
+
+
+def test_init_config_keeps_ambiguous_dates_unresolved_with_a_location(tmp_path, capsys):
+    source = tmp_path / "vendor.csv"
+    source.write_text(
+        "Response Date,Strata,PSU,Final Survey Weight,Outcome\n"
+        "11/11/2026,A,001,1,Yes\n04/11/2026,A,002,2,No\n",
+        encoding="utf-8",
+    )
+    assert main(["init-config", "--input", str(source)]) == 0
+    result = capsys.readouterr()
+    assert json.loads(result.out)["date_order"] == ""
+    assert "vendor CSV 'vendor.csv' line 3, column 'Response Date'" in result.err
+    assert "'04/11/2026'" in result.err
+    assert "pass --date-order" in result.err
+
+
+def test_init_config_explains_why_equal_day_and_month_cannot_determine_the_export_order(tmp_path, capsys):
+    source = tmp_path / "vendor.csv"
+    source.write_text(
+        "Response Date,Strata,PSU,Final Survey Weight,Outcome\n"
+        "11/11/2026,A,001,1,Yes\n11/11/2026,A,002,2,No\n",
+        encoding="utf-8",
+    )
+    assert main(["init-config", "--input", str(source)]) == 0
+    result = capsys.readouterr()
+    assert json.loads(result.out)["date_order"] == ""
+    assert "vendor CSV 'vendor.csv' line 2, column 'Response Date'" in result.err
+    assert "'11/11/2026'" in result.err
+    assert "pass --date-order" in result.err
+
+
+def test_init_config_keeps_date_order_unresolved_when_date_header_is_unknown(tmp_path, capsys):
+    source = tmp_path / "vendor.csv"
+    source.write_text(
+        "Completed on,Strata,PSU,Final Survey Weight,Outcome\n"
+        "04/11/2026,A,001,1,Yes\n05/11/2026,A,002,2,No\n",
+        encoding="utf-8",
+    )
+    assert main(["init-config", "--input", str(source)]) == 0
+    result = capsys.readouterr()
+    draft = json.loads(result.out)
+    assert draft["date_column"] == draft["date_order"] == ""
+    assert "vendor CSV 'vendor.csv' line 1" in result.err
+    assert "set date_column" in result.err
+    assert "set date_order" in result.err
+
+
+def test_init_config_rejects_an_export_with_only_blank_records(tmp_path, capsys):
+    source = tmp_path / "vendor.csv"
+    source.write_text(
+        "Response Date,Strata,PSU,Final Survey Weight,Outcome\n , , , , \n,,,,\n",
+        encoding="utf-8",
+    )
+    assert main(["init-config", "--input", str(source)]) == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "vendor CSV 'vendor.csv' line 2, column 'Response Date'" in result.err
+    assert "re-export with at least one survey record" in result.err
+
+
+def test_vendor_skips_short_blank_records_but_keeps_answer_blanks(tmp_path):
+    source = tmp_path / "vendor.csv"
+    source.write_bytes((
+        "Response Date,Strata,PSU,Final Survey Weight,Outcome\r\n"
+        "2026-11-01,A,001,1,Yes\r\n,,\r\n2026-11-02,A,002,2,No\r\n2026-11-03,A,003,3,\r\n"
+    ).encode("utf-8-sig"))
+    config = tmp_path / "draft.json"
+    assert main(["init-config", "--input", str(source), "--output", str(config)]) == 0
+    content, _, counts = prepare_vendor_month(source, config, "2026-11")
+    assert counts == {"Outcome": 2}
+    assert [row["Outcome"] for row in read_standard_csv(content)] == ["1", "0", ""]
+
+
+def test_init_config_rejects_a_question_header_that_cannot_be_an_output_label(tmp_path, capsys):
+    source = tmp_path / "vendor.csv"
+    source.write_text(
+        "Response Date,Strata,PSU,Final Survey Weight,- Street light fixed?\n"
+        "2026-11-01,A,001,1,Yes\n2026-11-02,A,002,2,No\n",
+        encoding="utf-8",
+    )
+    assert main(["init-config", "--input", str(source), "--outcome", "- Street light fixed?"]) == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "vendor CSV 'vendor.csv' line 1, column '- Street light fixed?'" in result.err
+    assert "rename the header" in result.err
+
+
+@pytest.mark.parametrize(("character", "code"), [("\x0c", "U+000C"), ("\ufffe", "U+FFFE")])
+def test_init_config_rejects_question_text_that_cannot_be_written_to_xlsx(tmp_path, capsys, character, code):
+    source = tmp_path / "vendor.csv"
+    question = f"Satisfied{character} with road service"
+    source.write_text(
+        f"Response Date,Strata,PSU,Final Survey Weight,{question}\n"
+        "2026-11-01,A,001,1,Yes\n2026-11-02,A,002,2,No\n",
+        encoding="utf-8",
+    )
+    assert main(["init-config", "--input", str(source), "--outcome", question]) == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert f"vendor CSV 'vendor.csv' line 1, column {question!r}" in result.err
+    assert f"{code} cannot be written to XLSX" in result.err
+    assert "remove it or replace it" in result.err
+
+
 @pytest.fixture
 def settings(tmp_path):
     path = tmp_path / "settings.json"
