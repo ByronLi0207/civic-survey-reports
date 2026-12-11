@@ -8,9 +8,10 @@ import re
 import tempfile
 from collections import Counter
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
-from .cli import XLSX_INVALID_TEXT, _column_indices, _xlsx_text_error, read_csv, spreadsheet_text
+from .cli import XLSX_INVALID_TEXT, _column_indices, _xlsx_text_error, fingerprint, read_csv, spreadsheet_text
 from .disclosure import CONFIDENTIAL_WITHHELD_REASON
 from .reports import MonthlySummary, RELEASE_LABEL, STATUS, WEIGHTING_LABEL, write_comparison_workbook
 from .statistics import OVERALL_CELL_ID, OVERALL_TABLE_ID, ReliabilityRules, cell_identity, table_identity
@@ -150,14 +151,22 @@ def _valid_count(text: str, location: str) -> int | None:
     raise ValueError(f"{location}, column 'n': enter a positive whole number or export the wave again.")
 
 
+def _verify_estimates_artifact(content: bytes, estimates: Path, manifest: Path, artifacts: object) -> None:
+    entries = [
+        entry for entry in artifacts if isinstance(entry, dict) and entry.get("file") == estimates.name
+    ] if isinstance(artifacts, list) else []
+    if len(entries) != 1:
+        raise ValueError(f"{manifest}: expected one fingerprint for {estimates.name}. Export the wave with --formats csv.")
+    expected = {key: entries[0].get(key) for key in ("bytes", "sha256")}
+    if fingerprint(content) != expected:
+        raise ValueError(f"{estimates}: fingerprint does not match {manifest}. Use the original files from the same wave export.")
+
+
 def _read_cells(
-    path: Path, outcomes: tuple[str, ...], *, multi: bool, tables: set[str], xlsx: bool, profile: str, handoff: bool,
+    path: Path, content: bytes, outcomes: tuple[str, ...], *,
+    multi: bool, tables: set[str], xlsx: bool, profile: str, handoff: bool,
 ) -> dict:
     filename = str(path)
-    try:
-        content = path.read_bytes()
-    except FileNotFoundError as error:
-        raise ValueError(f"{path}: missing estimate file. Export the wave with --formats csv.") from error
     header_line, header, rows = read_csv(content, filename, fold_columns=True)
     required = ["table", "domain", "table_id", "cell_id", "status", *ESTIMATE_COLUMNS]
     if multi:
@@ -242,7 +251,7 @@ def _wave_notes(
     return notes
 
 
-def _read_wave(bundle: Path, *, xlsx: bool, handoff: bool) -> Wave:
+def _read_wave(bundle: Path, *, xlsx: bool, handoff: bool, verify_estimates: bool) -> Wave:
     path = bundle / "manifest.json"
     try:
         manifest = json.loads(path.read_bytes())
@@ -292,7 +301,15 @@ def _read_wave(bundle: Path, *, xlsx: bool, handoff: bool) -> Wave:
         for outcome in outcomes:
             _validate_excel_text(outcome, f"{path}, field {field!r}")
     estimates = bundle / "estimates.csv"
-    cells = _read_cells(estimates, outcomes, multi=multi, tables=tables, xlsx=xlsx, profile=profile, handoff=handoff)
+    try:
+        content = estimates.read_bytes()
+    except FileNotFoundError as error:
+        raise ValueError(f"{estimates}: missing estimate file. Export the wave with --formats csv.") from error
+    if verify_estimates:
+        _verify_estimates_artifact(content, estimates, path, manifest.get("artifacts"))
+    cells = _read_cells(
+        estimates, content, outcomes, multi=multi, tables=tables, xlsx=xlsx, profile=profile, handoff=handoff,
+    )
     if Counter(cell.status for cell in cells.values()) != counts or any(
         (outcome, OVERALL_CELL_ID) not in cells for outcome in outcomes
     ):
@@ -351,9 +368,18 @@ def _write_comparison_csv(path: Path, rows: list[tuple], first: Wave, second: Wa
             writer.writerow(spreadsheet_text(value) if isinstance(value, str) else value for value in values)
 
 
+def _week_dates(period: str) -> tuple[date, date]:
+    start_text, end_text = period.split(" through ")
+    start, end = date.fromisoformat(start_text), date.fromisoformat(end_text)
+    if period != f"{start.isoformat()} through {end.isoformat()}" or (end - start).days != 6:
+        raise ValueError("expected a seven-day period")
+    return start, end
+
+
 def compare_waves(
     earlier: Path, later: Path, output: Path, *,
     monthly_summary: bool = False, handoff: bool = False, group_labels: Path | None = None,
+    weekly: bool = False, verify_estimates: bool = False,
 ) -> tuple[int, int, int]:
     suffix = output.suffix.casefold()
     if suffix not in (".csv", ".xlsx"):
@@ -367,8 +393,19 @@ def compare_waves(
         raise ValueError(f"{output}: output file already exists. Choose a new file.")
     handoff = handoff or group_labels is not None
     labels = _read_group_labels(group_labels) if group_labels is not None else {}
-    first = _read_wave(earlier, xlsx=xlsx, handoff=handoff)
-    second = _read_wave(later, xlsx=xlsx, handoff=handoff)
+    first = _read_wave(earlier, xlsx=xlsx, handoff=handoff, verify_estimates=verify_estimates)
+    second = _read_wave(later, xlsx=xlsx, handoff=handoff, verify_estimates=verify_estimates)
+    if weekly:
+        try:
+            _, earlier_end = _week_dates(first.period)
+            later_start, _ = _week_dates(second.period)
+            if earlier_end >= later_start:
+                raise ValueError("periods overlap or are reversed")
+        except ValueError:
+            raise ValueError(
+                "--earlier: choose a seven-day report ending before the new week begins."
+            ) from None
+    summary_title = "Weekly summary" if weekly else "Monthly summary"
     order = {outcome: index for index, outcome in enumerate(dict.fromkeys((*first.outcomes, *second.outcomes)))}
     cells = second.cells | first.cells
     keys = sorted(cells, key=lambda key: (
@@ -405,7 +442,7 @@ def compare_waves(
             if cell_id != OVERALL_CELL_ID and (show_table or group == cells[outcome, OVERALL_CELL_ID].group):
                 group = f"{cell.table}\n{group}"
             if group != cell.group:
-                _validate_excel_text(group, f"{output}, monthly summary group")
+                _validate_excel_text(group, f"{output}, {summary_title.lower()} group")
             summary_rows.append((outcome, group, _summary_value(one), _summary_value(two), change))
 
     summary = None
@@ -428,7 +465,7 @@ def compare_waves(
                 f"{label} population — {wave.population}"
                 for label, wave in (("Earlier", first), ("Later", second)) if wave.population
             )
-        _validate_excel_text(population, f"{output}, monthly summary population")
+        _validate_excel_text(population, f"{output}, {summary_title.lower()} population")
         summary = MonthlySummary(
             ("Outcome", "Group", first_header, second_header, "Change (percentage points)"),
             f"Estimates and {confidence} are percentages. Change is later minus earlier, "
@@ -436,6 +473,7 @@ def compare_waves(
             population,
             summary_rows,
             handoff=handoff,
+            title=summary_title,
         )
 
     output.parent.mkdir(parents=True, exist_ok=True)

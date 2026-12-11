@@ -76,6 +76,116 @@ def test_vendor_week_reports_seven_dates_across_two_months(tmp_path, capsys):
     assert not bad_output.exists()
 
 
+def test_weekly_writes_a_comparison_and_the_report_for_next_week(tmp_path, capsys):
+    earlier = tmp_path / "earlier"
+    later = tmp_path / "later"
+    args = [
+        "run-week", "--input", str(EXAMPLES / "breakfast-pickups.csv"),
+        "--config", str(EXAMPLES / "breakfast-settings.json"),
+    ]
+    assert main(args + ["--week-of", "2026-11-23", "--output", str(earlier)]) == 0
+    capsys.readouterr()
+    assert main(args + [
+        "--week-of", "2026-11-30", "--output", str(later),
+        "--earlier", str(earlier / "report"), "--confirm-comparable",
+        "--group-labels", str(EXAMPLES / "breakfast-sites.csv"),
+    ]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "Compared 3 of 3 cells across 1 outcome.",
+        "Breakfast pickup within five minutes had 116 valid responses in 2026-11-30 through 2026-12-06.",
+        f"Wrote {later / 'comparison.xlsx'}.",
+        f"Wrote {later / 'respondents.csv'} and the report in {later / 'report'}.",
+    ]
+    assert (later / "report" / "crosstabs.xlsx").is_file()
+    assert (later / "respondents.csv").is_file()
+
+    workbook = load_workbook(later / "comparison.xlsx", read_only=True)
+    try:
+        assert workbook.sheetnames == ["Weekly summary", "Wave comparison", "Notes"]
+        summary = workbook["Weekly summary"]
+        assert summary["A1"].value == "Weekly summary"
+        assert "Weekly summary" in workbook["Wave comparison"]["A2"].value
+        assert summary["C6"].value == "Earlier wave\n2026-11-23 through 2026-11-29"
+        assert summary["D6"].value == "Later wave\n2026-11-30 through 2026-12-06"
+        assert [row[1] for row in summary.values][6:] == [
+            "All respondents", "01 - East Breakfast Hall", "02 - West Breakfast Hall",
+        ]
+        rates = []
+        for output in (earlier, later):
+            _, estimates = csv_rows(output / "report" / "estimates.csv")
+            rates.append(float(next(row["estimate"] for row in estimates if row["cell_id"] == "[[],[]]")))
+        assert summary["E7"].value == pytest.approx(100 * (rates[1] - rates[0]))
+    finally:
+        workbook.close()
+
+
+def test_weekly_comparison_checks_the_design_and_keeps_blank_answers_and_unicode(tmp_path, capsys):
+    config = EXAMPLES / "breakfast-settings.json"
+    earlier = tmp_path / "earlier"
+    earlier_input = EXAMPLES / "breakfast-pickups.csv"
+    assert main([
+        "run-week", "--input", str(earlier_input), "--config", str(config),
+        "--week-of", "2026-11-23", "--output", str(earlier),
+    ]) == 0
+    capsys.readouterr()
+
+    later_input = tmp_path / "late-pickups.csv"
+    later_input.write_bytes((
+        "Service Date,Sampling Stratum,Sample Block ID,Final Survey Weight,Pickup Site Code,Wait Minutes\r\n"
+        '2026-12-13,01,001,"1,250.75",01,\r\n'
+    ).encode("utf-8-sig"))
+    labels = tmp_path / "one-site.csv"
+    labels.write_bytes("field,code,name\r\npickup_site,01,Caf\u00e9 Breakfast\r\n".encode("utf-8-sig"))
+    output = tmp_path / "later"
+    args = [
+        "run-week", "--input", str(later_input), "--config", str(config),
+        "--week-of", "2026-12-07", "--output", str(output),
+        "--earlier", str(earlier / "report"), "--confirm-comparable", "--group-labels", str(labels),
+    ]
+    assert main(args) == 2
+    assert "Variance estimation needs at least one stratum with two or more sampled PSUs." in capsys.readouterr().err
+    assert not output.exists()
+
+    with later_input.open("ab") as stream:
+        stream.write(b"2026-12-13,01,002,2.50,01,\r\n")
+    assert main(args) == 0
+    assert "Compared 0 of 3 cells across 1 outcome." in capsys.readouterr().out
+    _, prepared = csv_rows(output / "respondents.csv")
+    assert prepared == [
+        {"stratum": "01", "psu": "001", "base_weight": "1250.75", "pickup_site": "01"},
+        {"stratum": "01", "psu": "002", "base_weight": "2.50", "pickup_site": "01"},
+    ]
+    workbook = load_workbook(output / "comparison.xlsx", read_only=True)
+    try:
+        summary = workbook["Weekly summary"]
+        assert summary["B8"].value == "01 - Caf\u00e9 Breakfast"
+        assert summary["D8"].value == "Unavailable"
+        assert summary["D9"].value == "Not in this wave"
+        assert [summary[f"E{row}"].value for row in range(7, 10)] == [None, None, None]
+    finally:
+        workbook.close()
+
+
+@pytest.mark.parametrize(("earlier_command", "date_option", "period"), [
+    ("run-week", "--week-of", "2026-11-25"),
+    ("run-month", "--month", "2026-11"),
+])
+def test_weekly_comparison_rejects_an_overlapping_week_or_month(tmp_path, capsys, earlier_command, date_option, period):
+    source = EXAMPLES / "breakfast-pickups.csv"
+    config = EXAMPLES / "breakfast-settings.json"
+    earlier = tmp_path / "earlier"
+    output = tmp_path / "later"
+    args = ["--input", str(source), "--config", str(config)]
+    assert main([earlier_command, *args, date_option, period, "--output", str(earlier)]) == 0
+    capsys.readouterr()
+    assert main([
+        "run-week", *args, "--week-of", "2026-11-30", "--output", str(output),
+        "--earlier", str(earlier / "report"), "--confirm-comparable",
+    ]) == 2
+    assert "choose a seven-day report ending before the new week begins" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == [earlier]
+
+
 def test_first_vendor_month_writes_crosstabs_without_an_earlier_report(tmp_path):
     output = tmp_path / "october"
     assert main(month_args(OCTOBER, "2026-10", output)) == 0

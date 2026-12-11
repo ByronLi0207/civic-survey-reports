@@ -1,0 +1,32 @@
+{
+  "date_column": "Response Date",
+  "date_order": "dmy",
+  "columns": {
+    "stratum": "Sampling Stratum",
+    "psu": "Sample Block ID",
+    "base_weight": "base_weight",
+    "service zone": "Service Zone"
+  },
+  "outcomes": {
+    "Reached the site within 12.5 minutes": {
+      "column": "Travel Minutes",
+      "at_most": 12.5,
+      "minimum": 0,
+      "unit": "minutes",
+      "definition": "Share of visits with short travel time."
+    }
+  },
+  "report": {
+    "title": "Cooling site travel time",
+    "population": "Visits during sampled cooling site hours",
+    "survey_source": "Simulated stratified exit interviews by site shift",
+    "weighting": "supplied",
+    "weights_source": "Simulated final visit weights in represented visits",
+    "domains": [
+      "service zone"
+    ],
+    "disclosure": "precision"
+  },
+  "delimiter": "semicolon",
+  "decimal": "comma"
+}

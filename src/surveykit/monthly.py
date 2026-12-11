@@ -83,7 +83,10 @@ def run_vendor_wave(
         (stage / "respondents.csv").write_bytes(respondents)
         compared = None
         if earlier is not None:
-            compared = compare_waves(earlier, report, stage / "comparison.xlsx", handoff=True, group_labels=group_labels)
+            compared = compare_waves(
+                earlier, report, stage / "comparison.xlsx", handoff=True, group_labels=group_labels,
+                weekly=period.week_end is not None,
+            )
         if os.path.lexists(output):
             raise ValueError(f"{output}: output directory already exists. Choose a new directory.")
         stage.rename(output)

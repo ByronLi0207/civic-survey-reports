@@ -445,13 +445,14 @@ class MonthlySummary:
     population: str
     rows: list[tuple]
     handoff: bool = False
+    title: str = "Monthly summary"
 
 
 def _write_monthly_summary(workbook: Workbook, summary: MonthlySummary) -> None:
-    sheet = workbook.create_sheet("Monthly summary", 0)
+    sheet = workbook.create_sheet(summary.title, 0)
     workbook.active = sheet
     widths = (32, 23, 29, 29, 19)
-    _sheet_heading(sheet, "Monthly summary", summary.subtitle, widths)
+    _sheet_heading(sheet, summary.title, summary.subtitle, widths)
     note = (
         "Valid n counts answers used in the estimate. "
         "The count is shown when the source releases it and the estimate passes screening. "
@@ -497,7 +498,7 @@ def write_comparison_workbook(
     widths = (31, 20, 23, 16, 18, 18, 19, 16, 18, 18, 19, 19, 34)
     change_note = (
         "Change is later minus earlier in percentage points, calculated from the unrounded estimates."
-        if summary is None else "See Monthly summary for the change calculation."
+        if summary is None else f"See {summary.title} for the change calculation."
     )
     _sheet_heading(
         tab, "Wave comparison",

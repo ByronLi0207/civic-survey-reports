@@ -28,6 +28,12 @@ from .cli import (
 
 
 NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+DECIMAL_COMMA_NUMBER = re.compile(
+    r"[+-]?(?:(?:[0-9]+|[1-9][0-9]{0,2}(?P<group>[ \u00a0\u202f])[0-9]{3}(?:(?P=group)[0-9]{3})*)"
+    r"(?:,[0-9]*)?|,[0-9]+)(?:[eE][+-]?[0-9]+)?"
+)
+DECIMAL_COMMA_TRANSLATION = str.maketrans(",", ".", " \u00a0\u202f")
+VENDOR_DELIMITERS = {"comma": ",", "semicolon": ";"}
 MONTH_DAY_DATE = re.compile(r"([0-9]{1,2})([/-])([0-9]{1,2})\2[0-9]{4}")
 VENDOR_HEADER_ALIASES = {
     "date": {"date_column", "survey_date", "interview_date", "response_date"},
@@ -205,11 +211,17 @@ def _outcome_rule(label: str, value) -> OutcomeRule | AnswerRule:
 
 def _vendor_settings(config: Path, period: str):
     raw = json.loads(config.read_bytes(), object_pairs_hook=_unique_settings_object)
-    _object(raw, "vendor settings", ("date_column", "columns", "outcomes", "report"), ("date_order",))
+    _object(raw, "vendor settings", ("date_column", "columns", "outcomes", "report"), ("date_order", "delimiter", "decimal"))
     date_column = _text(raw["date_column"], "date_column")
     date_order = raw.get("date_order", "mdy")
     if date_order not in ("mdy", "dmy"):
         raise ValueError("date_order: use mdy or dmy for numeric dates that start with a month or day")
+    delimiter = raw.get("delimiter", "comma")
+    if delimiter not in ("comma", "semicolon"):
+        raise ValueError("delimiter: use comma or semicolon for the field separator")
+    decimal = raw.get("decimal", "point")
+    if decimal not in ("point", "comma"):
+        raise ValueError("decimal: use point or comma for the decimal mark")
     columns = {
         key: _text(value, f"columns.{key}") for key, value in _object(raw["columns"], "columns").items()
     }
@@ -242,7 +254,7 @@ def _vendor_settings(config: Path, period: str):
         outcomes=labels,
         outcome_definitions={label: rule.description() for label, rule in rules.items()},
     )
-    return date_column, date_order, columns, required, rules, report
+    return date_column, date_order, delimiter, decimal, columns, required, rules, report
 
 
 def _infer_date_order(values: dict[str, int], filename: str, column: str) -> tuple[str, str]:
@@ -288,11 +300,14 @@ def _infer_date_order(values: dict[str, int], filename: str, column: str) -> tup
 
 def init_vendor_config(
     source: Path, *, date_order: str | None, outcome: str | None, answers: dict[str, list[str]],
-    domain: str | None = None,
+    domain: str | None = None, delimiter: str = "comma", decimal: str = "point",
 ) -> tuple[dict, dict[str, list[str]], list[str]]:
     """Draft vendor settings and list the original values in each export column."""
     filename = f"vendor CSV {source.name!r}"
-    line, header, rows = read_csv(source.read_bytes(), filename, allow_empty_tail=True, skip_blank_rows=True)
+    line, header, rows = read_csv(
+        source.read_bytes(), filename, allow_empty_tail=True, skip_blank_rows=True,
+        delimiter=VENDOR_DELIMITERS[delimiter],
+    )
     location = f"{filename} line {line}"
     folded = {}
     for name in header:
@@ -413,6 +428,10 @@ def init_vendor_config(
             "disclosure": "precision",
         },
     }
+    if delimiter != "comma":
+        settings["delimiter"] = delimiter
+    if decimal != "point":
+        settings["decimal"] = decimal
     return settings, inventory, notes
 
 
@@ -440,8 +459,15 @@ def _survey_date(value: str, location: str, *, date_order: str, require_day: boo
     )
 
 
-def _numeric_text(value: str, location: str) -> str:
+def _numeric_text(value: str, location: str, *, decimal: str) -> str:
     text = value.strip()
+    if decimal == "comma":
+        if not DECIMAL_COMMA_NUMBER.fullmatch(text):
+            raise ValueError(
+                f"{location}: enter a number with a decimal comma as in 12,5. "
+                "Use groups of three digits separated by spaces as in 1 250,50."
+            )
+        return text.translate(DECIMAL_COMMA_TRANSLATION)
     if GROUPED_NUMBER.fullmatch(text):
         text = text.replace(",", "")
     if not NUMBER.fullmatch(text):
@@ -451,7 +477,7 @@ def _numeric_text(value: str, location: str) -> str:
     return text
 
 
-def _encode(rule: OutcomeRule | AnswerRule, value_at) -> str:
+def _encode(rule: OutcomeRule | AnswerRule, value_at, *, decimal: str) -> str:
     if rule.eligible is not None:
         flag, location = value_at(rule.eligible.column)
         flag = flag.strip().casefold()
@@ -471,7 +497,7 @@ def _encode(rule: OutcomeRule | AnswerRule, value_at) -> str:
                 "answers.yes, answers.no or answers.exclude in the vendor settings."
             )
         return rule.codes[code]
-    text = _numeric_text(value, location)
+    text = _numeric_text(value, location, decimal=decimal)
     try:
         decimal = Decimal(text)
     except InvalidOperation as error:
@@ -491,13 +517,14 @@ def _prepare_vendor_wave(
     source: Path, config: Path, period: VendorPeriod,
 ) -> tuple[bytes, dict, dict[str, int], str]:
     try:
-        date_column, date_order, columns, required, rules, report = _vendor_settings(config, period.label)
+        date_column, date_order, delimiter, decimal, columns, required, rules, report = _vendor_settings(config, period.label)
     except (ValueError, OSError) as error:
         raise ValueError(f"vendor settings {config.name!r}: {error}") from error
 
     filename = f"vendor CSV {source.name!r}"
     header_line, header, rows = read_csv(
         source.read_bytes(), filename, fold_columns=True, allow_empty_tail=True, skip_blank_rows=True,
+        delimiter=VENDOR_DELIMITERS[delimiter],
     )
     sources = [date_column, *columns.values()]
     for rule in rules.values():
@@ -526,8 +553,8 @@ def _prepare_vendor_wave(
             value, location = value_at(source_name)
             key = name.casefold()
             if key == "base_weight":
-                value = _numeric_text(value, location)
-                _positive_csv_number(value, location)
+                value = _numeric_text(value, location, decimal=decimal)
+                _positive_csv_number(value, location, show_format_hint=decimal == "point")
             elif key in required:
                 if not value.strip():
                     raise ValueError(f"{location}: enter the original group key")
@@ -540,7 +567,7 @@ def _prepare_vendor_wave(
                     raise _xlsx_text_error(location, invalid[0])
             record[name] = value
         for label, rule in rules.items():
-            record[label] = _encode(rule, value_at)
+            record[label] = _encode(rule, value_at, decimal=decimal)
             counts[label] += bool(record[label])
         data.append(record)
 

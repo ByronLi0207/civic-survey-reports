@@ -32,7 +32,9 @@ WORKBOOK_HEADERS = [
 ]
 
 
-def write_wave(root, wave, *, legacy=False, min_n=None, confidential=False, extra_table=False, definitions=False):
+def write_wave(
+    root, wave, *, legacy=False, min_n=None, confidential=False, extra_table=False, definitions=False, formats="csv",
+):
     earlier = wave == "earlier"
     respondents = root / f"{wave}-respondents.csv"
     with respondents.open("w", encoding="utf-8", newline="") as stream:
@@ -76,7 +78,7 @@ def write_wave(root, wave, *, legacy=False, min_n=None, confidential=False, extr
     bundle = root / wave
     assert main([
         "run" if legacy else "run-wave", "--input", str(respondents), "--config", str(config),
-        "--output", str(bundle), "--formats", "csv",
+        "--output", str(bundle), "--formats", formats,
     ]) == 0
     return bundle
 
@@ -99,6 +101,81 @@ def comparison_rows(path):
         reader = csv.DictReader(stream)
         assert reader.fieldnames == HEADERS
         return {(row["Outcome"], row["Cell ID"]): row for row in reader}
+
+
+def test_compare_verifies_estimates_before_writing(waves, tmp_path, capsys):
+    original = tmp_path / "original.xlsx"
+    assert main([*compare_args(waves, original), "--verify-estimates"]) == 0
+    assert original.is_file()
+    capsys.readouterr()
+
+    estimates = waves[1] / "estimates.csv"
+    with estimates.open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream)
+        columns, rows = reader.fieldnames, list(reader)
+    row = next(row for row in rows if row["status"] == "publishable")
+    row["estimate"] = str((float(row["estimate"]) + float(row["upper"])) / 2)
+    with estimates.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=columns, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+    assert main(compare_args(waves, tmp_path / "unchecked.xlsx")) == 0
+    output = tmp_path / "verified.xlsx"
+    assert main([*compare_args(waves, output), "--verify-estimates"]) == 2
+    error = capsys.readouterr().err
+    assert f"{estimates}: fingerprint does not match {waves[1] / 'manifest.json'}" in error
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("rewrite", ("same-length edit", "spreadsheet resave"))
+def test_verify_estimates_checks_the_original_bytes(waves, tmp_path, capsys, rewrite):
+    estimates = waves[0] / "estimates.csv"
+    original = estimates.read_bytes()
+    if rewrite == "same-length edit":
+        changed = original.replace(b",36,0,", b",35,1,", 1)
+        assert changed != original and len(changed) == len(original)
+    else:
+        changed = codecs.BOM_UTF8 + original.replace(b"\n", b"\r\n")
+    estimates.write_bytes(changed)
+
+    assert main(compare_args(waves, tmp_path / "unchecked.csv")) == 0
+    output = tmp_path / "verified.csv"
+    assert main([*compare_args(waves, output), "--verify-estimates"]) == 2
+    assert "fingerprint does not match" in capsys.readouterr().err
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("artifact_list", ("missing", "duplicate"))
+def test_verify_estimates_requires_one_manifest_entry(waves, tmp_path, capsys, artifact_list):
+    manifest = waves[1] / "manifest.json"
+    metadata = json.loads(manifest.read_bytes())
+    if artifact_list == "missing":
+        del metadata["artifacts"]
+    else:
+        metadata["artifacts"].extend(metadata["artifacts"][:])
+    manifest.write_text(json.dumps(metadata), encoding="utf-8")
+
+    assert main(compare_args(waves, tmp_path / "unchecked.csv")) == 0
+    output = tmp_path / "verified.csv"
+    assert main([*compare_args(waves, output), "--verify-estimates"]) == 2
+    assert f"{manifest}: expected one fingerprint for estimates.csv" in capsys.readouterr().err
+    assert not output.exists()
+
+
+def test_verify_estimates_accepts_the_two_files_from_format_four_and_five_bundles(tmp_path, capsys):
+    waves = (
+        write_wave(tmp_path, "earlier", legacy=True, formats="xlsx,csv"),
+        write_wave(tmp_path, "later", formats="xlsx,csv"),
+    )
+    for bundle in waves:
+        (bundle / "crosstabs.xlsx").unlink()
+    capsys.readouterr()
+
+    output = tmp_path / "verified.xlsx"
+    assert main([*compare_args(waves, output), "--verify-estimates"]) == 0
+    assert "Verified both estimate CSVs against their manifests." in capsys.readouterr().out
+    assert output.is_file()
 
 
 def test_compare_csv_matches_outcome_and_raw_cell_id_after_reordering(waves, tmp_path, capsys):

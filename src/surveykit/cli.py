@@ -37,7 +37,6 @@ SETTING_FIELDS = set(DISPLAY_FIELDS) | {
 CALIBRATION_OPTIONS = {"tolerance": 1e-9, "max_iterations": 1000}
 DEFAULT_FORMATS = frozenset({"xlsx", "csv", "pdf", "html"})
 GROUPED_NUMBER = re.compile(r"[+-]?[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?")
-CSV_FIELD_BEFORE_COMMA = re.compile(r'(?:(?:[^",\r\n][^,\r\n]*)?|"(?:[^"]|"")*"),')
 # XLSX uses XML 1.0. Tabs, line feeds and carriage returns are allowed.
 XLSX_INVALID_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 XLSX_SETTINGS_FIELDS = {
@@ -86,7 +85,7 @@ def fingerprint(content: bytes) -> dict:
     return {"bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()}
 
 
-def _quote_error_column(stream: io.StringIO, start: int, end: int) -> int:
+def _quote_error_column(stream: io.StringIO, start: int, end: int, delimiter: str) -> int:
     # The CSV reader reports lines only. Count the valid fields before the bad one.
     stream.seek(0)
     for _ in range(start - 1):
@@ -94,14 +93,16 @@ def _quote_error_column(stream: io.StringIO, start: int, end: int) -> int:
     record = "".join(stream.readline() for _ in range(end - start + 1))
     column = 1
     offset = 0
-    while match := CSV_FIELD_BEFORE_COMMA.match(record, offset):
+    separator = re.escape(delimiter)
+    field = re.compile(rf'(?:(?:[^"{separator}\r\n][^{separator}\r\n]*)?|"(?:[^"]|"")*"){separator}')
+    while match := field.match(record, offset):
         offset = match.end()
         column += 1
     return column
 
 
-def _csv_records(stream: io.StringIO, filename: str):
-    reader = csv.reader(stream, strict=True)
+def _csv_records(stream: io.StringIO, filename: str, delimiter: str):
+    reader = csv.reader(stream, delimiter=delimiter, strict=True)
     while True:
         line = reader.line_num + 1
         try:
@@ -109,7 +110,7 @@ def _csv_records(stream: io.StringIO, filename: str):
         except csv.Error as error:
             if "field larger than field limit" in str(error):
                 raise ValueError(f"{filename} line {line}: a field exceeds the CSV size limit; shorten it") from error
-            column = _quote_error_column(stream, line, reader.line_num)
+            column = _quote_error_column(stream, line, reader.line_num, delimiter)
             raise ValueError(
                 f"{filename} line {line}, column {column}: malformed CSV record ({error}); "
                 "close quoted fields and double any quotes inside them"
@@ -141,7 +142,7 @@ def _check_semicolon_header(text: str, filename: str) -> None:
 
 def read_csv(
     content: bytes, filename: str, *, fold_columns: bool = False, allow_empty_tail: bool = False,
-    skip_blank_rows: bool = False,
+    skip_blank_rows: bool = False, delimiter: str = ",",
 ):
     try:
         text = content.decode("utf-8-sig")
@@ -152,15 +153,16 @@ def read_csv(
             f"{filename} line {len(lines)}, text column {len(lines[-1]) + 1}: "
             "invalid UTF-8; export the file as UTF-8 CSV"
         ) from error
-    records = _csv_records(io.StringIO(text, newline=""), filename)
+    records = _csv_records(io.StringIO(text, newline=""), filename, delimiter)
     try:
         header_line, fields = next(records, (1, []))
     except ValueError:
-        _check_semicolon_header(text, filename)
+        if delimiter == ",":
+            _check_semicolon_header(text, filename)
         raise
     if not fields:
         raise ValueError(f"{filename} line {header_line}, column 1: missing header")
-    if len(fields) == 1 and ";" in fields[0]:
+    if delimiter == "," and len(fields) == 1 and ";" in fields[0]:
         _check_semicolon_header(text, filename)
     fields = [field.strip() for field in fields]
     named_width = len(fields)
@@ -187,14 +189,19 @@ def read_csv(
                 first_blank = line
             continue
         if len(row) < len(header):
+            separator = "comma" if delimiter == "," else "semicolon"
             raise ValueError(
                 f"{filename} line {line}, column {fields[len(row)]!r}: missing field; "
-                "keep a comma-delimited field for every header"
+                f"keep a {separator}-delimited field for every header"
             )
         if len(row) > len(fields):
+            hint = (
+                'quote numbers that contain commas (for example, "1,250")' if delimiter == ","
+                else 'quote values that contain semicolons (for example, "North; East")'
+            )
             raise ValueError(
                 f"{filename} line {line}, column {len(fields) + 1}: unexpected field; "
-                'remove surplus fields and quote numbers that contain commas (for example, "1,250")'
+                f"remove surplus fields and {hint}"
             )
         if len(row) > named_width:
             for index, value in enumerate(row[named_width:], named_width + 1):
@@ -246,7 +253,7 @@ def _check_label_spacing(spellings, scope, label: str, line: int, location: str)
         )
 
 
-def _positive_csv_number(text: str, location: str) -> float:
+def _positive_csv_number(text: str, location: str, *, show_format_hint: bool = True) -> float:
     text = text.strip()
     if GROUPED_NUMBER.fullmatch(text):
         text = text.replace(",", "")
@@ -265,10 +272,12 @@ def _positive_csv_number(text: str, location: str) -> float:
                 "rescale the column by a common factor to use larger numbers"
             )
     if not math.isfinite(value) or value <= 0:
-        raise ValueError(
-            f'{location}: enter a finite positive number and use a decimal point '
-            '(write 1.25 for a decimal comma of 1,25). Quote numbers with thousands commas as in "1,250".'
+        hint = (
+            ' and use a decimal point (write 1.25 for a decimal comma of 1,25). '
+            'Quote numbers with thousands commas as in "1,250".'
+            if show_format_hint else "."
         )
+        raise ValueError(f"{location}: enter a finite positive number{hint}")
     return value
 
 
@@ -802,6 +811,12 @@ def _print_console(message: str, *, file=None) -> None:
     print(message, file=stream)
 
 
+def _add_vendor_comparison_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--earlier", type=Path, help="earlier report directory with estimates.csv")
+    parser.add_argument("--confirm-comparable", action="store_true", help="confirm comparability with the earlier wave")
+    parser.add_argument("--group-labels", type=Path, help="CSV of group codes and names for the comparison")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -816,6 +831,9 @@ def main(argv: list[str] | None = None) -> int:
         "--confirm-comparable", action="store_true", required=True,
         help="confirm that the populations, outcomes, groups and methods are comparable",
     )
+    comparison.add_argument(
+        "--verify-estimates", action="store_true", help="check each estimates.csv against its own manifest",
+    )
     # Accept the former option in saved commands. Excel always includes the summary.
     comparison.add_argument("--monthly-summary", action="store_true", help=argparse.SUPPRESS)
     comparison.add_argument("--handoff", action="store_true", help="include source and screening details in Excel")
@@ -825,6 +843,8 @@ def main(argv: list[str] | None = None) -> int:
     initializer.add_argument("--input", required=True, type=Path, help="local vendor CSV")
     initializer.add_argument("--output", type=Path, help="new settings JSON file (default: standard output)")
     initializer.add_argument("--date-order", choices=("mdy", "dmy"), help="order for numeric dates")
+    initializer.add_argument("--delimiter", choices=("comma", "semicolon"), default="comma", help="CSV field separator")
+    initializer.add_argument("--decimal", choices=("point", "comma"), default="point", help="mark in vendor numbers")
     initializer.add_argument("--domain", help="source header for the report breakdown (defaults to a detected ward)")
     initializer.add_argument("--outcome", help="source column to report (defaults to a header named outcome, if present)")
     initializer.add_argument("--yes", action="append", help="answer code to count as yes (repeat for each code)")
@@ -834,15 +854,14 @@ def main(argv: list[str] | None = None) -> int:
     monthly.add_argument("--input", required=True, type=Path, help="local vendor CSV")
     monthly.add_argument("--config", required=True, type=Path, help="reusable vendor mapping and report settings JSON")
     monthly.add_argument("--month", required=True, help="reporting month in YYYY-MM form")
-    monthly.add_argument("--earlier", type=Path, help="earlier report directory with estimates.csv")
-    monthly.add_argument("--confirm-comparable", action="store_true", help="confirm comparability with the earlier wave")
-    monthly.add_argument("--group-labels", type=Path, help="CSV of group codes and names for the comparison")
+    _add_vendor_comparison_options(monthly)
     monthly.add_argument("--comparison-only", action="store_true", help="write only the comparison workbook")
     monthly.add_argument("--output", required=True, type=Path, help="new output directory or .xlsx file with --comparison-only")
     weekly = commands.add_parser("run-week", help="prepare and report seven days from a vendor export")
     weekly.add_argument("--input", required=True, type=Path, help="local vendor CSV")
     weekly.add_argument("--config", required=True, type=Path, help="reusable vendor mapping and report settings JSON")
     weekly.add_argument("--week-of", required=True, help="first of seven included dates in YYYY-MM-DD form")
+    _add_vendor_comparison_options(weekly)
     weekly.add_argument("--output", required=True, type=Path, help="new output directory")
     for command, help_text in (
         ("run", "run a survey wave from local CSV files"),
@@ -866,8 +885,10 @@ def main(argv: list[str] | None = None) -> int:
 
             paired, total, outcomes = compare_waves(
                 args.earlier, args.later, args.output, monthly_summary=args.monthly_summary,
-                handoff=args.handoff, group_labels=args.group_labels,
+                handoff=args.handoff, group_labels=args.group_labels, verify_estimates=args.verify_estimates,
             )
+            if args.verify_estimates:
+                print("Verified both estimate CSVs against their manifests.")
             label = "outcome" if outcomes == 1 else "outcomes"
             print(f"Compared {paired} of {total} cells across {outcomes} {label}.")
             _print_console(f"Wrote {args.output}.")
@@ -878,6 +899,7 @@ def main(argv: list[str] | None = None) -> int:
             answers = {key: getattr(args, key) for key in ("yes", "no", "exclude") if getattr(args, key)}
             settings, inventory, notes = init_vendor_config(
                 args.input, date_order=args.date_order, outcome=args.outcome, answers=answers, domain=args.domain,
+                delimiter=args.delimiter, decimal=args.decimal,
             )
             # Redirected settings must be valid UTF-8 even if stdout uses a legacy code page.
             ascii_only = args.output is None and codecs.lookup(sys.stdout.encoding or "utf-8").name != "utf-8"
@@ -906,17 +928,19 @@ def main(argv: list[str] | None = None) -> int:
             from .vendor import VendorPeriod
 
             comparison_only = args.command == "run-month" and args.comparison_only
+            comparison_options = {
+                "earlier": args.earlier, "confirm_comparable": args.confirm_comparable, "group_labels": args.group_labels,
+            }
             if args.command == "run-month":
                 period_label = args.month
                 counts, compared = run_month(
                     args.input, args.config, args.month, args.output,
-                    earlier=args.earlier, confirm_comparable=args.confirm_comparable, group_labels=args.group_labels,
-                    comparison_only=comparison_only,
+                    comparison_only=comparison_only, **comparison_options,
                 )
             else:
                 period = VendorPeriod.for_week(args.week_of)
                 period_label = period.label
-                counts, compared = run_vendor_wave(args.input, args.config, period, args.output)
+                counts, compared = run_vendor_wave(args.input, args.config, period, args.output, **comparison_options)
             if compared is not None:
                 paired, total, outcomes = compared
                 label = "outcome" if outcomes == 1 else "outcomes"

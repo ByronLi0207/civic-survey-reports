@@ -1,0 +1,29 @@
+{
+  "date_column": "Service Date",
+  "columns": {
+    "stratum": "Sampling Stratum",
+    "psu": "Sample Block ID",
+    "base_weight": "Final Survey Weight",
+    "pickup_site": "Pickup Site Code"
+  },
+  "outcomes": {
+    "Breakfast pickup within five minutes": {
+      "column": "Wait Minutes",
+      "at_most": 5,
+      "minimum": 0,
+      "unit": "minutes",
+      "definition": "Share of breakfast pickups with an observed wait of at most five minutes."
+    }
+  },
+  "report": {
+    "title": "School breakfast pickup waits",
+    "population": "School breakfast pickups at participating sites",
+    "survey_source": "Simulated wait observations from independent samples of school service blocks",
+    "weights_source": "Simulated final pickup weights based on selection probabilities",
+    "weighting": "supplied",
+    "domains": [
+      "pickup_site"
+    ],
+    "disclosure": "precision"
+  }
+}

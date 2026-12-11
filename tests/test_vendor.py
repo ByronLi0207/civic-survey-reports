@@ -314,6 +314,114 @@ def read_standard_csv(content):
         return list(csv.DictReader(stream))
 
 
+def test_vendor_semicolon_export_can_be_configured_and_reported(tmp_path, capsys):
+    source = tmp_path / "semicolon.csv"
+    source.write_bytes(
+        ('Date;Response Date;Strata;PSU;Final Survey Weight;Service Zone;Outcome;\r\n'
+         '2026-11-30;2026-12-07;01;001;1.5;"Rivière; East";Yes;\r\n'
+         '2026-12-01;2026-12-08;01;002;2.5;"Rivière; East";No;\r\n').encode("utf-8-sig")
+    )
+    config = tmp_path / "config.json"
+    assert main([
+        "init-config", "--input", str(source), "--delimiter", "semicolon",
+        "--domain", "Service Zone", "--yes", "Yes", "--no", "No", "--output", str(config),
+    ]) == 0
+    assert json.loads(config.read_bytes())["delimiter"] == "semicolon"
+    output = tmp_path / "week"
+    assert main([
+        "run-week", "--input", str(source), "--config", str(config),
+        "--week-of", "2026-11-30", "--output", str(output),
+    ]) == 0
+    assert "Outcome had 2 valid responses" in capsys.readouterr().out
+    assert read_standard_csv((output / "respondents.csv").read_bytes()) == [
+        {"stratum": "01", "psu": "001", "base_weight": "1.5", "service zone": "Rivière; East", "Outcome": "1"},
+        {"stratum": "01", "psu": "002", "base_weight": "2.5", "service zone": "Rivière; East", "Outcome": "0"},
+    ]
+
+
+def test_vendor_decimal_comma_preserves_weights_and_thresholds(tmp_path, settings):
+    source = vendor_file(
+        tmp_path,
+        '2026-11-05,01,001,"1,250",01,0001,0,yes,"5,000",',
+        '2026-11-06,01,002,"1\u202f250,50",01,0002,,yes,"5,001",',
+        '2026-11-07,01,003,"2\u00a0500,75",01,0003,0,yes,,',
+    )
+    data = json.loads(settings.read_bytes())
+    data["decimal"] = "comma"
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    content, _, counts = prepare_vendor_month(source, settings, "2026-11")
+    rows = read_standard_csv(content)
+    assert [row["base_weight"] for row in rows] == ["1.250", "1250.50", "2500.75"]
+    assert [row[RESOLVED] for row in rows] == ["1", "0", ""]
+    assert counts == {ON_TIME: 2, RESOLVED: 2}
+
+
+def test_vendor_semicolon_reports_the_bad_quote_after_a_multiline_field(tmp_path, capsys):
+    source = tmp_path / "broken.csv"
+    source.write_bytes(
+        ('Date;Strata;PSU;Final Survey Weight;Ward;Outcome;\r\n'
+         '2026-11-30;01;001;1,250;"Rivière;\r\nEast";"Yes"extra;\r\n').encode("utf-8-sig")
+    )
+    draft = tmp_path / "draft.json"
+    assert main([
+        "init-config", "--input", str(source), "--delimiter", "semicolon", "--decimal", "comma",
+        "--output", str(draft),
+    ]) == 2
+    assert "vendor CSV 'broken.csv' line 2, column 6: malformed CSV record" in capsys.readouterr().err
+    assert not draft.exists()
+
+
+def test_vendor_semicolon_one_record_uses_exact_header_and_excludes_blank_answer(tmp_path, capsys):
+    source = tmp_path / "one.csv"
+    source.write_bytes(
+        ('Date;Response Date;Strata;PSU;base_weight;Final Survey Weight;Ward;Outcome;\r\n'
+         '2026-11-30;2026-12-01;01;001;1,250;99,999;Éast;;\r\n').encode("utf-8-sig")
+    )
+    config = tmp_path / "draft.json"
+    assert main([
+        "init-config", "--input", str(source), "--delimiter", "semicolon", "--decimal", "comma",
+        "--yes", "Yes", "--no", "No", "--output", str(config),
+    ]) == 0
+    draft = json.loads(config.read_bytes())
+    assert draft["date_column"] == "Date"
+    assert draft["columns"]["base_weight"] == "base_weight"
+    content, _, counts = prepare_vendor_month(source, config, "2026-11")
+    assert counts == {"Outcome": 0}
+    assert read_standard_csv(content) == [
+        {"stratum": "01", "psu": "001", "base_weight": "1.250", "ward": "Éast"},
+    ]
+    output = tmp_path / "week"
+    assert main([
+        "run-week", "--input", str(source), "--config", str(config),
+        "--week-of", "2026-11-30", "--output", str(output),
+    ]) == 2
+    assert "at least one stratum with two or more sampled PSUs" in capsys.readouterr().err
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("weight", "days", "column", "message"),
+    [
+        ("1\u00a0250\u202f001,50", "5,000", "final_household_weight", "decimal comma"),
+        ("1,250", "5.001", "days_to_resolve_311_business", "decimal comma"),
+        ("0,000", "5,000", "final_household_weight", "finite positive number"),
+    ],
+)
+def test_vendor_decimal_comma_rejects_invalid_values_at_the_source(
+    tmp_path, settings, weight, days, column, message,
+):
+    source = vendor_file(tmp_path, f'2026-11-05,01,001,"{weight}",01,0001,0,yes,"{days}",')
+    data = json.loads(settings.read_bytes())
+    data["decimal"] = "comma"
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError) as error:
+        prepare_vendor_month(source, settings, "2026-11")
+    detail = str(error.value)
+    assert f"vendor CSV 'vendor.csv' line 2, column {column!r}" in detail
+    assert message in detail
+    assert "use a decimal point" not in detail
+
+
 def test_vendor_csv_preserves_keys_and_recounts_each_denominator(tmp_path, settings):
     source = vendor_file(
         tmp_path,

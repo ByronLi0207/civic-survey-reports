@@ -103,6 +103,8 @@ comparison formats.
 For other surveys, keep the original `manifest.json` and `estimates.csv` together
 in each report folder from `run-wave` or `run`. The `format_version` field in
 `manifest.json` must be `4` or `5`.
+Add `--verify-estimates` to check each original CSV against the byte count and
+SHA-256 in its manifest. The check needs only these two files from each report.
 
 Check that the waves cover comparable populations, outcome definitions, group
 boundaries and methods before passing `--confirm-comparable`. Keep outcome labels
@@ -127,10 +129,11 @@ done
 ```sh
 uv run --locked --python 3.13 civic-survey compare-waves \
   --earlier output/boarding/report-10 --later output/boarding/report-11 \
-  --confirm-comparable --output output/boarding/comparison.csv
+  --confirm-comparable --verify-estimates --output output/boarding/comparison.csv
 ```
 
 ```text
+Verified both estimate CSVs against their manifests.
 Compared 5 of 6 cells across 2 outcomes.
 Wrote output/boarding/comparison.csv.
 ```
@@ -296,16 +299,16 @@ Classify the answers for 'Park_Cleanliness_Rating' with --yes, --no and, if need
 "Park_Cleanliness_Rating": ["", " VERY SATISFIED ", "Don't know", "Neither satisfied nor dissatisfied", "Not applicable", "Somewhat dissatisfied", "Somewhat satisfied", "Very dissatisfied"]
 ```
 
-- Save the vendor export as a local comma-delimited UTF-8 CSV, with or without a
-  BOM. Empty rows and fully blank trailing columns are skipped. Use four-digit
+- Save the vendor export as a local UTF-8 CSV, with or without a BOM.
+  Empty rows and fully blank trailing columns are skipped. Use four-digit
   years in ISO dates or dates such as `11/07/2026`. Set `date_order` to `dmy` for
   day-first dates. The command keeps the month named by `--month`.
 - In `columns`, map `stratum`, `psu`, `base_weight` and your reporting domains
   to their source headers. Case and surrounding spaces are ignored. If a vendor
   renames a header, update the mapped source name in the settings. Add keys such
   as `household_id` to carry them through as text. Use supplied final weights
-  and record their source and units in `report.weights_source`. Write quoted
-  thousands values such as `"1,250"` and use a decimal point.
+  and record their source and units in `report.weights_source`. In the default
+  decimal-point mode, quote weights with thousands commas, such as `"1,250"`.
 - In `outcomes`, give each outcome a label, source `column`, `at_most` cutoff,
   `unit` and `definition`. A value at or below the cutoff becomes `1`. A higher
   value becomes `0`. Use `minimum` to reject impossible values. The optional
@@ -318,6 +321,34 @@ Classify the answers for 'Park_Cleanliness_Rating' with --yes, --no and, if need
 
 The output CSV uses UTF-8 with a BOM. If Excel would convert a code such as `02`
 to a number, import the code column as Text. [Excel import settings](https://support.microsoft.com/en-us/excel/data-import-and-analysis-options-in-excel)
+
+### Read semicolon exports and decimal commas
+
+Vendor settings default to comma-delimited fields and decimal points. To keep
+a localized export as delivered, pass `--delimiter semicolon --decimal comma`
+to `init-config`, or set `"delimiter": "semicolon"` and `"decimal": "comma"`
+independently in the vendor JSON.
+
+Decimal-comma mode reads weights and numeric outcome values such as `1 250,50`,
+including nonbreaking grouping spaces. Quote values containing the delimiter.
+Keep decimal points in JSON cutoffs, such as `"at_most": 12.5`.
+
+The simulated [cooling site export](../examples/cooling-access.csv) uses
+semicolon fields, day-first dates and decimal commas. Its
+[settings](../examples/cooling-access.json) count trips of 12.5 minutes or less.
+
+```sh
+uv run --locked --python 3.13 civic-survey run-week \
+  --input examples/cooling-access.csv --config examples/cooling-access.json \
+  --week-of 2026-11-30 --output output/cooling-week
+```
+
+```text
+Reached the site within 12.5 minutes had 136 valid responses in 2026-11-30 through 2026-12-06.
+Wrote output/cooling-week/respondents.csv and the report in output/cooling-week/report.
+```
+
+The overall weighted rate in `Crosstabs` is 60.7% (95% interval 53.6% to 67.8%).
 
 ### Report a week by branch
 
@@ -359,6 +390,38 @@ satisfaction estimates. Valid responses exclude blanks and "Not applicable".
 | All respondents | 116 | 74.8% | 69.0% to 80.5% |
 | Central | 58 | 78.2% | 70.3% to 86.1% |
 | Harbor | 58 | 71.4% | 62.1% to 80.8% |
+
+### Compare school breakfast pickup weeks
+
+Use a seven-day report ending before the current week for `--earlier`, and
+pass `--confirm-comparable` after checking the populations, outcomes, groups
+and methods. The simulated pickup sample below counts waits of five minutes
+or less and writes a `Weekly summary` in `comparison.xlsx` alongside the new
+`report` folder for next week.
+
+```sh
+uv run --locked --python 3.13 civic-survey run-week \
+  --input examples/breakfast-pickups.csv --config examples/breakfast-settings.json \
+  --week-of 2026-11-23 --output output/breakfast-prior
+
+uv run --locked --python 3.13 civic-survey run-week \
+  --input examples/breakfast-pickups.csv --config examples/breakfast-settings.json \
+  --week-of 2026-11-30 --earlier output/breakfast-prior/report --confirm-comparable \
+  --group-labels examples/breakfast-sites.csv --output output/breakfast-current
+```
+
+```text
+Compared 3 of 3 cells across 1 outcome.
+Breakfast pickup within five minutes had 116 valid responses in 2026-11-30 through 2026-12-06.
+Wrote output/breakfast-current/comparison.xlsx.
+Wrote output/breakfast-current/respondents.csv and the report in output/breakfast-current/report.
+```
+
+| Group | Nov 23–29 | Nov 30–Dec 6 | Change (percentage points) |
+| --- | ---: | ---: | ---: |
+| All respondents | 66.1% | 74.6% | +8.5 |
+| 01 - East Breakfast Hall | 60.6% | 70.0% | +9.4 |
+| 02 - West Breakfast Hall | 71.7% | 79.2% | +7.5 |
 
 ### Map vendor answer choices
 
