@@ -262,7 +262,11 @@ def read_respondents(
     header_line, header, rows = read_csv(content, filename, fold_columns=outcomes is not None)
     location = f"{filename} line {header_line}"
     if "weight" in header:
-        raise ValueError(f"{location}, column 'weight': reserved for calibrated weights")
+        raise ValueError(
+            f"{location}, column 'weight': reserved for calibrated weights. "
+            "Rename this column to 'base_weight' to use it as the input weight. "
+            "If 'base_weight' already exists, remove or rename the extra 'weight' column."
+        )
     names = {"outcome": "outcome"} if outcomes is None else {name.casefold(): name for name in outcomes}
     categorical = ("stratum", "psu", *factors)
     required = {**{name: name for name in (*categorical, "base_weight")}, **names}
@@ -301,7 +305,10 @@ def read_respondents(
                     continue
             except (InvalidOperation, ValueError):
                 pass
-            raise ValueError(f"{location}, column {label!r}: enter exactly 0 or 1 or leave the field blank")
+            raise ValueError(
+                f"{location}, column {label!r}: enter exactly 0 or 1 or leave the field blank. "
+                "For Yes/No responses, recode Yes as 1 and No as 0."
+            )
     return pd.DataFrame([row for _, row in rows], columns=header)
 
 

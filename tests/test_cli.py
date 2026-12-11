@@ -197,6 +197,18 @@ def test_custom_input_reports_spreadsheet_error_location(tmp_path, capsys, conte
     assert not bundle.exists()
 
 
+def test_run_explains_how_to_rename_weight_column(tmp_path, capsys):
+    respondents = tmp_path / "respondents.csv"
+    respondents.write_bytes((EXAMPLES / "quarter.csv").read_bytes().replace(b"base_weight", b"weight", 1))
+    bundle = tmp_path / "quarter"
+
+    assert call_custom(bundle, respondents=respondents) == 2
+    error = capsys.readouterr().err
+    assert "respondents CSV 'respondents.csv' line 1, column 'weight'" in error
+    assert "Rename this column to 'base_weight'" in error
+    assert not bundle.exists()
+
+
 def test_run_rejects_psu_labels_that_differ_only_in_surrounding_space(tmp_path, capsys):
     respondents = tmp_path / "psu.csv"
     respondents.write_text((EXAMPLES / "quarter.csv").read_text().replace(",P1,", ',"P1 ",', 1))
@@ -290,6 +302,23 @@ def test_run_rejects_outcome_that_only_rounds_to_binary_value(tmp_path, capsys, 
     error = capsys.readouterr().err
     assert "outcome.csv' line 3, column 'outcome'" in error
     assert "enter exactly 0 or 1 or leave the field blank" in error
+    assert not bundle.exists()
+
+
+def test_run_explains_how_to_recode_yes_no_outcomes(tmp_path, capsys):
+    respondents = tmp_path / "yes-no.csv"
+    respondents.write_text(
+        "stratum,psu,base_weight,age_group,sex,outcome,service_area\n"
+        "S1,P1,78,18-39,Male,Yes,Small service area\n"
+        "S1,P2,82,40+,Female,No,Main service area\n",
+        encoding="utf-8-sig",
+    )
+    bundle = tmp_path / "quarter"
+
+    assert call_custom(bundle, respondents=respondents) == 2
+    error = capsys.readouterr().err
+    assert f"respondents CSV {respondents.name!r} line 2, column 'outcome'" in error
+    assert "recode Yes as 1 and No as 0" in error
     assert not bundle.exists()
 
 
