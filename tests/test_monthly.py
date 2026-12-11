@@ -36,6 +36,32 @@ def csv_rows(path):
         return reader.fieldnames, list(reader)
 
 
+def test_first_vendor_month_writes_crosstabs_without_an_earlier_report(tmp_path):
+    output = tmp_path / "october"
+    assert main(month_args(OCTOBER, "2026-10", output)) == 0
+    report = output / "report"
+    workbook_path = report / "crosstabs.xlsx"
+    assert {path.name for path in report.iterdir()} == {"crosstabs.xlsx", "estimates.csv", "manifest.json"}
+    assert not (output / "comparison.xlsx").exists()
+    manifest = json.loads((report / "manifest.json").read_text(encoding="utf-8"))
+    assert [artifact["file"] for artifact in manifest["artifacts"]] == ["crosstabs.xlsx", "estimates.csv"]
+
+    _, estimates = csv_rows(report / "estimates.csv")
+    overall = next(row for row in estimates if row["outcome"] == PICKUP and row["cell_id"] == "[[],[]]")
+    workbook = load_workbook(workbook_path, read_only=True)
+    try:
+        assert workbook.sheetnames == ["Crosstabs", "Notes"]
+        headings, *rows = workbook["Crosstabs"].iter_rows(min_row=4, values_only=True)
+        cells = [dict(zip(headings, row, strict=True)) for row in rows]
+        pickup_overall = next(row for row in cells if row["Outcome"] == PICKUP and row["Cell ID"] == "[[],[]]")
+        assert pickup_overall["Estimate"] == pytest.approx(float(overall["estimate"]))
+        ward = next(row for row in cells if row["Outcome"] == PICKUP and row["Domain"] == "02")
+        assert ward["Estimate"] is None
+        assert "Domain design degrees of freedom below 8" in ward["Reason"]
+    finally:
+        workbook.close()
+
+
 def test_monthly_workflow_keeps_keys_and_matches_independent_weighted_rates(tmp_path, capsys):
     october = tmp_path / "october"
     november = tmp_path / "november"

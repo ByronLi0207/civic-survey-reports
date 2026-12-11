@@ -27,6 +27,15 @@ from .cli import (
 
 
 NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+MONTH_DAY_DATE = re.compile(r"([0-9]{1,2})([/-])([0-9]{1,2})\2[0-9]{4}")
+VENDOR_HEADER_ALIASES = {
+    "date": {"date_column", "survey_date", "interview_date", "response_date"},
+    "stratum": {"strata", "sample_stratum", "sampling_stratum"},
+    "psu": {"psu_id", "sample_block_id", "collection_block_id", "cluster_id"},
+    "base_weight": {"wt_final", "final_weight", "weight_final", "final_household_weight", "final_survey_weight"},
+    "ward": {"ward_name", "ward_code"},
+}
+BINARY_ANSWERS = (("yes", "no"), ("true", "false"), ("pass", "fail"), ("1", "0"))
 
 
 @dataclass(frozen=True)
@@ -197,6 +206,108 @@ def _vendor_settings(config: Path, month: str):
         outcome_definitions={label: rule.description() for label, rule in rules.items()},
     )
     return date_column, date_order, columns, required, rules, report
+
+
+def _infer_date_order(values: list[str]) -> str:
+    orders = {"dmy", "mdy"}
+    numeric_dates = False
+    for value in values:
+        match = MONTH_DAY_DATE.fullmatch(value.strip())
+        if match is None:
+            continue
+        numeric_dates = True
+        if int(match[1]) > 12:
+            orders.discard("mdy")
+        if int(match[3]) > 12:
+            orders.discard("dmy")
+    if len(orders) == 1:
+        return orders.pop()
+    return "" if numeric_dates else "mdy"
+
+
+def init_vendor_config(
+    source: Path, *, date_order: str | None, outcome: str | None, answers: dict[str, list[str]],
+) -> tuple[dict, dict[str, list[str]], list[str]]:
+    """Draft monthly settings and list the original values in each export column."""
+    filename = f"vendor CSV {source.name!r}"
+    line, header, rows = read_csv(source.read_bytes(), filename, allow_empty_tail=True)
+    location = f"{filename} line {line}"
+    folded = {name.casefold(): name for name in header}
+    if len(folded) != len(header):
+        raise ValueError(f"{location}: use distinct column names when ignoring case")
+    data = [row for _, row in rows if any(cell.strip() for cell in row)]
+    inventory = {name: sorted({row[index] for row in data}) for index, name in enumerate(header)}
+    notes = []
+    roles = {}
+    normalized = {name: re.sub(r"[ _-]+", "_", name.casefold()) for name in header}
+    for role, aliases in VENDOR_HEADER_ALIASES.items():
+        if role in folded:
+            roles[role] = folded[role]
+            continue
+        matches = [name for name in header if normalized[name] in aliases | {role}]
+        if len(matches) == 1:
+            roles[role] = matches[0]
+        elif len(matches) > 1:
+            notes.append(f"Choose a source for {role} from {', '.join(map(repr, matches))}.")
+        elif role != "ward":
+            notes.append(f"Choose a source header for {role}.")
+
+    date_column = roles.pop("date", "")
+    if date_order is None:
+        date_order = _infer_date_order(inventory.get(date_column, []))
+        if not date_order:
+            notes.append("Set date_order to dmy or mdy after checking the export, or pass --date-order.")
+    columns = {role: roles.get(role, "") for role in ("stratum", "psu", "base_weight")}
+    if "ward" in roles:
+        columns["ward"] = roles["ward"]
+
+    if outcome is None:
+        outcome = folded.get("outcome")
+    else:
+        index = _column_indices(header, {outcome: outcome}, location)[outcome]
+        outcome = header[index]
+    outcomes = {}
+    if outcome is not None:
+        if outcome in (date_column, *columns.values()):
+            raise ValueError("--outcome must name a column separate from dates, design and grouping columns")
+        _parse_outcomes([outcome])
+        if answers:
+            if not answers.get("yes") or not answers.get("no"):
+                raise ValueError("pass both --yes and --no to set the answer mapping")
+        else:
+            spellings = {value.strip().casefold(): value.strip() for value in inventory[outcome] if value.strip()}
+            answers = {"yes": [], "no": []}
+            for yes, no in BINARY_ANSWERS:
+                if spellings.keys() == {yes, no}:
+                    answers = {"yes": [spellings[yes]], "no": [spellings[no]]}
+                    break
+            if not answers["yes"]:
+                notes.append(f"Classify the answers for {outcome!r} with --yes, --no and, if needed, --exclude.")
+        entry = {"column": outcome, "definition": outcome, "answers": answers}
+        if answers["yes"]:
+            _outcome_rule(outcome, entry)
+        outcomes[outcome] = entry
+    elif answers:
+        raise ValueError("pass --outcome to select the column for these answers")
+    else:
+        notes.append("Select a survey question with --outcome to add an answer mapping.")
+
+    settings = {
+        "date_column": date_column,
+        "date_order": date_order,
+        "columns": columns,
+        "outcomes": outcomes,
+        "report": {
+            "title": "Monthly vendor survey",
+            "population": "Population covered by the vendor survey",
+            "survey_source": "Vendor survey export",
+            "weighting": "supplied",
+            "weights_source": "Vendor-supplied final weights",
+            "domains": ["ward"] if "ward" in columns else [],
+            "disclosure": "precision",
+        },
+    }
+    return settings, inventory, notes
 
 
 def _survey_date(value: str, location: str, *, date_order: str) -> date:

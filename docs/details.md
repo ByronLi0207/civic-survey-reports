@@ -228,7 +228,8 @@ columns and define two outcomes. The [ward names](../examples/collection-wards.c
 are fictional.
 
 From the repository root, prepare the first report once. Omit `--earlier` for
-the first month.
+the first month. Open `output/collection-oct/report/crosstabs.xlsx` for the
+first month's screened estimates, including the 76.4% overall on-time pickup rate.
 
 ```sh
 uv run --locked --python 3.13 civic-survey run-month \
@@ -278,6 +279,22 @@ survey sources and weight sources. Keep `respondents.csv` with the analyst files
 Use `report` as `--earlier` next month.
 
 ### Set up your export once
+
+Use `init-config` to save a draft monthly JSON and list every column's distinct
+values on standard error. It reports the headers it selected, prefers exact
+names over aliases, and accepts repeated `--yes`, `--no` and `--exclude` options
+to classify the selected question's answers.
+
+```sh
+uv run --locked --python 3.13 civic-survey init-config \
+  --input examples/park-vendor.csv --outcome park_cleanliness_rating --output park-draft.json
+```
+
+```text
+Selected columns: date_column="SURVEY_DATE", stratum="Sample_Stratum", psu="sample_block_id", base_weight="FINAL_HOUSEHOLD_WEIGHT", ward="ward_code", outcome="Park_Cleanliness_Rating".
+Classify the answers for 'Park_Cleanliness_Rating' with --yes, --no and, if needed, --exclude.
+"Park_Cleanliness_Rating": ["", " VERY SATISFIED ", "Don't know", "Neither satisfied nor dissatisfied", "Not applicable", "Somewhat dissatisfied", "Somewhat satisfied", "Very dissatisfied"]
+```
 
 - Save the vendor export as a local comma-delimited UTF-8 CSV, with or without a
   BOM. Empty rows and fully blank trailing columns are skipped. Use four-digit

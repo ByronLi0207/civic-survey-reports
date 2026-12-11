@@ -800,6 +800,14 @@ def main(argv: list[str] | None = None) -> int:
     comparison.add_argument("--handoff", action="store_true", help="include source and screening details in Excel")
     comparison.add_argument("--group-labels", type=Path, help="CSV of group codes and names for an Excel handoff")
     comparison.add_argument("--output", required=True, type=Path, help="new .csv or .xlsx file")
+    initializer = commands.add_parser("init-config", help="draft monthly vendor JSON and list the CSV's distinct values")
+    initializer.add_argument("--input", required=True, type=Path, help="local vendor CSV")
+    initializer.add_argument("--output", type=Path, help="new settings JSON file (default: standard output)")
+    initializer.add_argument("--date-order", choices=("mdy", "dmy"), help="order for numeric dates")
+    initializer.add_argument("--outcome", help="source column to report (defaults to a header named outcome, if present)")
+    initializer.add_argument("--yes", action="append", help="answer code to count as yes (repeat for each code)")
+    initializer.add_argument("--no", action="append", help="answer code to count as no (repeat for each code)")
+    initializer.add_argument("--exclude", action="append", help="answer code to exclude (repeat for each code)")
     monthly = commands.add_parser("run-month", help="prepare and report a month from a vendor export")
     monthly.add_argument("--input", required=True, type=Path, help="local vendor CSV")
     monthly.add_argument("--config", required=True, type=Path, help="reusable vendor mapping and report settings JSON")
@@ -836,6 +844,31 @@ def main(argv: list[str] | None = None) -> int:
             label = "outcome" if outcomes == 1 else "outcomes"
             print(f"Compared {paired} of {total} cells across {outcomes} {label}.")
             print(f"Wrote {args.output}.")
+            return 0
+        if args.command == "init-config":
+            from .vendor import init_vendor_config
+
+            answers = {key: getattr(args, key) for key in ("yes", "no", "exclude") if getattr(args, key)}
+            settings, inventory, notes = init_vendor_config(
+                args.input, date_order=args.date_order, outcome=args.outcome, answers=answers,
+            )
+            content = json.dumps(settings, ensure_ascii=False, indent=2) + "\n"
+            if args.output is None:
+                print(content, end="")
+            else:
+                with args.output.open("x", encoding="utf-8") as stream:
+                    stream.write(content)
+            mapping = {"date_column": settings["date_column"], **settings["columns"]}
+            if settings["outcomes"]:
+                mapping["outcome"] = next(iter(settings["outcomes"]))
+            selected = ", ".join(f"{role}={json.dumps(name, ensure_ascii=False)}" for role, name in mapping.items() if name)
+            if selected:
+                print(f"Selected columns: {selected}.", file=sys.stderr)
+            for note in notes:
+                print(note, file=sys.stderr)
+            print("Distinct CSV values (including blanks):", file=sys.stderr)
+            for name, values in inventory.items():
+                print(f"{json.dumps(name, ensure_ascii=False)}: {json.dumps(values, ensure_ascii=False)}", file=sys.stderr)
             return 0
         if args.command == "run-month":
             from .monthly import run_month

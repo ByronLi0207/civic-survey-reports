@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from surveykit.cli import main
 from surveykit.vendor import prepare_vendor_month
 
 
@@ -13,6 +14,44 @@ HEADER = (
 )
 ON_TIME = "Pickup on time"
 RESOLVED = "311 requests resolved within five business days"
+
+
+def test_init_config_uses_exact_headers_and_lists_vendor_answers(tmp_path, capsys):
+    outcome = "Q7 Feel safe walking at night"
+    source = tmp_path / "vendor.csv"
+    source.write_text(
+        f"Interview Date,Sample Stratum,psu,Sample Block ID,WT_FINAL,Ward Name,{outcome},Extra\n"
+        "13/11/2026,01,001,decoy,10,North,Agree,unused\n"
+        "14/11/2026,01,002,decoy,20,North,Disagree,unused\n"
+        "15/11/2026,01,003,decoy,30,South,Refused,\n"
+        "13/10/2026,01,001,decoy,40,North,Agree,unused\n",
+        encoding="utf-8-sig",
+    )
+    args = ["init-config", "--input", str(source)]
+    assert main(args) == 0
+    preview = capsys.readouterr()
+    draft = json.loads(preview.out)
+    assert draft["columns"] == {
+        "stratum": "Sample Stratum", "psu": "psu", "base_weight": "WT_FINAL", "ward": "Ward Name",
+    }
+    assert draft["outcomes"] == {}
+    assert '"Extra": ["", "unused"]' in preview.err
+    assert f'"{outcome}": ["Agree", "Disagree", "Refused"]' in preview.err
+    assert 'psu="psu"' in preview.err
+
+    config = tmp_path / "month.json"
+    assert main(args + [
+        "--outcome", outcome, "--yes", "Agree", "--no", "Disagree", "--exclude", "Refused",
+        "--output", str(config),
+    ]) == 0
+    assert capsys.readouterr().out == ""
+    assert json.loads(config.read_text(encoding="utf-8"))["date_order"] == "dmy"
+    content, report, counts = prepare_vendor_month(source, config, "2026-11")
+    rows = read_standard_csv(content)
+    assert report["domains"] == ["ward"]
+    assert counts == {outcome: 2}
+    assert [(row["psu"], row[outcome]) for row in rows] == [("001", "1"), ("002", "0"), ("003", "")]
+    assert "Extra" not in rows[0]
 
 
 @pytest.fixture

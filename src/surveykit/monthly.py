@@ -5,6 +5,8 @@ import os
 import tempfile
 from pathlib import Path
 
+from openpyxl.utils.exceptions import IllegalCharacterError
+
 from .cli import build_bundle, fingerprint, parse_settings, read_respondents
 from .comparison import compare_waves
 from .vendor import prepare_vendor_month
@@ -52,7 +54,13 @@ def run_month(
         stage = Path(directory) / output.name
         stage.mkdir()
         report = stage / (month if comparison_only else "report")
-        build_bundle(frame, None, settings, inputs, report, formats=frozenset({"csv"}))
+        formats = frozenset({"csv"} if comparison_only else {"csv", "xlsx"})
+        try:
+            build_bundle(frame, None, settings, inputs, report, formats=formats)
+        except IllegalCharacterError as error:
+            raise ValueError(
+                f"vendor settings {config.name!r}: remove control characters from report labels and notes for XLSX"
+            ) from error
         if comparison_only:
             compared = compare_waves(earlier, report, output, handoff=True, group_labels=group_labels)
             return released_counts, compared
