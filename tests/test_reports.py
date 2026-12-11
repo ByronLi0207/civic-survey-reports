@@ -106,6 +106,23 @@ def test_report_attachments_distinguish_screening_from_public_sharing(tmp_path):
             assert "Passed screening" in text
 
 
+def test_workbook_displays_fractional_weighted_bases(tmp_path):
+    rows = estimates()[:2]
+    rows[0]["weighted_base"] = 125.58
+    rows[1]["weighted_base"] = 0.001
+    files = write_reports(rows, {}, tmp_path, include_pdf=False)
+    workbook = load_workbook(files["crosstabs_xlsx"], read_only=True)
+    try:
+        tab = workbook["Crosstabs"]
+        assert tab["K4"].value == "Weighted base"
+        assert tab["K5"].value == 125.58
+        assert tab["K5"].number_format == "#,##0.00"
+        assert tab["K6"].value == 0.001
+        assert tab["K6"].number_format == "0.00E+00"
+    finally:
+        workbook.close()
+
+
 @pytest.mark.parametrize(
     ("field", "value", "label"),
     [

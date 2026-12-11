@@ -63,10 +63,10 @@ XLSX_HEADERS = (
     "Valid n", "Missing n", "Effective n", "Weighted base", "Design df", "Status", "Reason",
     "Table ID", "Cell ID",
 )
-XLSX_WIDTHS = (24, 38, 13, 13, 13, 22, 11, 12, 12, 13, 17, 12, 16, 57)
+XLSX_WIDTHS = (24, 38, 13, 13, 13, 22, 11, 12, 12, 13, 20, 12, 16, 57)
 XLSX_MIN_POSITIVE = 2.2250738585072014e-308
 XLSX_MAX_NUMBER = 9.99999999999999e307
-XLSX_FIXED_DECIMALS = {"#,##0": 0, "#,##0.0": 1, "0.000": 3}
+XLSX_FIXED_DECIMALS = {"#,##0": 0, "#,##0.0": 1, "#,##0.00": 2, "0.000": 3}
 CrosstabTable = tuple[str, str, list[dict]]
 
 
@@ -557,7 +557,7 @@ def _write_workbook(rows: list[dict], metadata: Mapping, path: Path):
     _sheet_header(tab, headings)
     formats = {
         3: "0.0%", 4: "0.0%", 5: "0.0%", 6: '0.0" pp"', 7: '0.0" pp"', 8: "#,##0",
-        9: "#,##0", 10: "#,##0.0", 11: "#,##0", 12: "#,##0",
+        9: "#,##0", 10: "#,##0.0", 11: "#,##0.00", 12: "#,##0",
     }
     wrap = {column + offset for column in (1, 2, 14)}
     if separate_outcomes:

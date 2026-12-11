@@ -119,6 +119,25 @@ def _csv_records(stream: io.StringIO, filename: str):
             yield line, row
 
 
+def _check_semicolon_header(text: str, filename: str) -> None:
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=";", strict=True)
+    line = 1
+    try:
+        for fields in reader:
+            named_fields = sum(bool(field.strip()) for field in fields)
+            if named_fields > 1:
+                raise ValueError(
+                    f"{filename} line {line}: semicolon-separated header. "
+                    "Re-export as UTF-8 CSV with a comma as the field separator "
+                    "and a decimal point in numeric fields."
+                )
+            if named_fields:
+                return
+            line = reader.line_num + 1
+    except csv.Error:
+        return
+
+
 def read_csv(content: bytes, filename: str, *, fold_columns: bool = False, allow_empty_tail: bool = False):
     try:
         text = content.decode("utf-8-sig")
@@ -130,9 +149,15 @@ def read_csv(content: bytes, filename: str, *, fold_columns: bool = False, allow
             "invalid UTF-8; export the file as UTF-8 CSV"
         ) from error
     records = _csv_records(io.StringIO(text, newline=""), filename)
-    header_line, fields = next(records, (1, []))
+    try:
+        header_line, fields = next(records, (1, []))
+    except ValueError:
+        _check_semicolon_header(text, filename)
+        raise
     if not fields:
         raise ValueError(f"{filename} line {header_line}, column 1: missing header")
+    if len(fields) == 1 and ";" in fields[0]:
+        _check_semicolon_header(text, filename)
     fields = [field.strip() for field in fields]
     named_width = len(fields)
     if allow_empty_tail:
@@ -227,8 +252,8 @@ def _positive_csv_number(text: str, location: str) -> float:
             )
     if not math.isfinite(value) or value <= 0:
         raise ValueError(
-            f'{location}: enter a finite positive number; use a decimal point as in 0.125 '
-            'or thousands commas as in "1,250"'
+            f'{location}: enter a finite positive number and use a decimal point '
+            '(write 1.25 for a decimal comma of 1,25). Quote numbers with thousands commas as in "1,250".'
         )
     return value
 
@@ -321,7 +346,8 @@ def read_respondents(
                 pass
             raise ValueError(
                 f"{location}, column {label!r}: enter exactly 0 or 1 or leave the field blank. "
-                "For Yes/No responses, recode Yes as 1 and No as 0."
+                "For Yes/No responses, recode Yes as 1 and No as 0. "
+                "Clear any missing-answer codes before exporting."
             )
     return pd.DataFrame([row for _, row in rows], columns=header)
 

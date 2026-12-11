@@ -31,6 +31,46 @@ def spreadsheet_copy(path, text):
     return path
 
 
+@pytest.mark.parametrize("quoting", [csv.QUOTE_MINIMAL, csv.QUOTE_ALL])
+def test_wave_explains_how_to_reexport_semicolon_csv(tmp_path, capsys, quoting):
+    respondents = tmp_path / "spreadsheet.csv"
+    with respondents.open("w", encoding="utf-8-sig", newline="") as stream:
+        stream.write("\r\n")
+        writer = csv.writer(stream, delimiter=";", quoting=quoting)
+        writer.writerow(["Sampling Stratum", "Cluster ID", "Final Weight", "District", *OUTCOMES])
+        writer.writerow(["01", "001", "1,25", "Central", "1", ""])
+    bundle = tmp_path / "wave"
+
+    assert main(wave_args(bundle, respondents=respondents)) == 2
+    error = capsys.readouterr().err
+    assert f"respondents CSV {respondents.name!r} line 2" in error
+    assert "semicolon-separated header" in error
+    assert "UTF-8 CSV with a comma as the field separator" in error
+    assert "decimal point" in error
+    assert not bundle.exists()
+
+
+@pytest.mark.parametrize(
+    "weight, answer, column, fix",
+    [
+        ('"1,25"', "1", "base_weight", "write 1.25 for a decimal comma of 1,25"),
+        ("1.25", "N/A", OUTCOMES[0], "Clear any missing-answer codes before exporting"),
+    ],
+)
+def test_wave_explains_how_to_normalize_spreadsheet_values(tmp_path, capsys, weight, answer, column, fix):
+    respondents = spreadsheet_copy(
+        tmp_path / "spreadsheet.csv",
+        f"Stratum,PSU,Base_Weight,District,{','.join(OUTCOMES)}\n01,001,{weight},Central,{answer},\n",
+    )
+    bundle = tmp_path / "wave"
+
+    assert main(wave_args(bundle, respondents=respondents)) == 2
+    error = capsys.readouterr().err
+    assert f"respondents CSV {respondents.name!r} line 2, column {column!r}" in error
+    assert fix in error
+    assert not bundle.exists()
+
+
 def test_wave_calibrates_all_records_and_checks_each_outcome_with_its_own_valid_base(tmp_path, capsys):
     respondents = spreadsheet_copy(tmp_path / "respondents.csv", (EXAMPLES / "wave.csv").read_text())
     margins = spreadsheet_copy(tmp_path / "margins.csv", (EXAMPLES / "wave-margins.csv").read_text())
